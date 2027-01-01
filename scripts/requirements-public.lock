@@ -1,0 +1,9 @@
+# Pinned release wheels: Apple Silicon, macOS 26, CPython 3.13
+# Direct dependencies only: ReelCut calls the native libraries and ONNX model itself,
+# not the Silero/PyRNNoise/Vosk Python wrappers.
+numpy==2.5.5 --hash=sha256:e0cf407a83118faf0463ade48a4533982f1737c7c58aac29e08855f7d9ad2977
+Pillow==13.0.0 --hash=sha256:f11a3c1358bb3c68012a7b1f41b223c3db9f7bfde90b481df028cfe1c3363313
+onnxruntime==1.32.0 --hash=sha256:27bf5dad46355a8a435c9c4e1556464d99ca834ea44e0f452909712068b8821b
+silero-vad==6.3 --hash=sha256:4ac390372ab796e13051684f3f61bb87e2ee49ed947626285f4d55a19e6a3b90
+vosk==0.3.44 --hash=sha256:029d0b3d6a5cff874c575b8a5814a4cccfb37608cff52e846c02a8c67a882801
+pyrnnoise==0.4.6 --hash=sha256:6110acdbb1aa992fc4122cc5a23d8efa07553abca9cd867c11cb2a64c94f73e8
