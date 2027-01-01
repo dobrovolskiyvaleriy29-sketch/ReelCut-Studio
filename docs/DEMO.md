@@ -1,0 +1,3 @@
+# Demo asset
+The animated overview uses an original synthetic six-second project: geometric artwork, manually authored sample captions, a title-card image, and an independent video layer. The UI frames were rendered with the actual ReelCut SwiftUI views and compositor stills in a separate test harness. The final section uses frames from the actual 1080×1920, 30 fps MP4 export. This is an illustrated workflow overview, not an unattended real-time screen recording. The GIF is silent and contains no photographs, voices, downloaded music, customer content, personal project names, credentials or local file paths.
+The original demo artwork and GIF are covered by the repository's MIT license.

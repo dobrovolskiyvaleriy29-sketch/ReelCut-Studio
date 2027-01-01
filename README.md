@@ -4,6 +4,10 @@
 
 **Source release candidate — macOS, Apple Silicon.** ReelCut is a local-first video editor for vertical, short-form videos. It focuses on accessible captions and fast, repeatable editing workflows for creators, educators and small teams.
 
+![ReelCut Studio demo: subtitle styles, non-destructive timeline, independent media tracks and 1080p export](docs/ReelCut-Studio-demo.gif)
+
+*10-second silent overview using a synthetic project, native editor UI components and actual ReelCut render output. No customer footage.*
+
 ## Features
 
 - Russian speech recognition with timestamps, automatic pause removal, manual caption editing and styled accents.
