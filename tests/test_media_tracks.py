@@ -80,7 +80,7 @@ def main():
             else:assert p.returncode!=0
             return p
         go('export');ex=job/'Export';video=ex/'Reel.mp4';assert int(probe(video)['streams'][0]['nb_frames'])==total
-        assert load(ex/'revision.json')==10 and load(ex/'saved-media-tracks.json')==doc
+        assert load(ex/'revision.json')==13 and load(ex/'saved-media-tracks.json')==doc
         assert load(ex/'saved-media-tracks-signature.json')==mt.signature(v)
         assert (job/'Voice.wav').read_bytes()==voice and load(job/'media-tracks.json')==doc
         # Test half-open transition including exact first/last frames, order and ratio.

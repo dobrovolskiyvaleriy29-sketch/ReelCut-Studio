@@ -44,7 +44,7 @@ struct Cue:Codable,Identifiable,Equatable {
  var words:[String] {text.split(whereSeparator:{$0.isWhitespace}).map(String.init)}
 }
 struct Project:Decodable {let simple:Bool;let folder:String}
-struct Take:Decodable {let source:Double;let start:Int;let end:Int;let path:String;let text:String}
+struct Take:Decodable {let source:Double;let start:Int;let end:Int;let path:String;let text:String;var scriptMatch:String?=nil;var recommended:Bool?=nil;var sourceEnd:Double?=nil}
 struct Plan:Decodable {let pauses:[PauseSpan]?;let groups:[[Take]]?;let voice:String?;let excluded:Int?;let rows:[Cue];let removed:Int;let total:Int;let project:Project?;let clips:[TimelineSourceClip]?}
 struct Options:Codable,Equatable {var behind=true;var sound=true;var strength=0.85;var enhance:Bool?=nil
  var dynamic:Bool?=nil
@@ -62,6 +62,11 @@ struct Options:Codable,Equatable {var behind=true;var sound=true;var strength=0.
  var trialTitles:[String]?=nil
  var coverTitle:String?=nil
  var coverSeconds:Int?=nil
+ var coverCenter:Int?=nil
+ var exportWidth:Int?=nil
+ var exportFPS:String?=nil
+ var exportResolution:Int {exportWidth==2160 ? 2160:1080}
+ var exportResolutionLabel:String {exportResolution==2160 ? "4K":"1080p"}
  var titleStyle:String {captionStyle ?? (cinematicCaptions == true ? "cinematic":"ordinary")}
  var grade:String {colorGrade ?? "none"}
  var trialTexts:[String] {let t=trialTitles ?? [];return (0..<3).map{$0<t.count ? t[$0]:""}}
@@ -69,10 +74,11 @@ struct Options:Codable,Equatable {var behind=true;var sound=true;var strength=0.
  var hasCover:Bool { !(coverTitle ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
  var cinema:[CinemaEffect]?=nil
 }
+struct ExportFormat:Decodable {let width:Int;let height:Int;let fps:String;let fpsLabel:String;let frames:Int}
 struct TrialVariant:Decodable,Identifiable {let style:String;let title:String;let file:String;let cover:String?;var id:String{style};var name:String{style=="lamp" ? "Контрастные" : style=="cinematic" ? "Кинематографичные" : "Обычные"}}
 struct TrialResult:Decodable {let folder:String;let variants:[TrialVariant]}
 struct Transfer:Decodable {let name:String}
-struct Config:Codable {var paths:[String];var pause:Double;var level:Bool;var captionsOnly:Bool?=nil;var reviewPauses:Bool?=nil}
+struct Config:Codable {var paths:[String];var pause:Double;var level:Bool;var captionsOnly:Bool?=nil;var reviewPauses:Bool?=nil;var scriptText:String?=nil}
 func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%30/3)}
 @MainActor final class Model:ObservableObject {
  @Published var queue=ClipQueue()
@@ -83,6 +89,28 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
  var groups:[[Take]]{plan?.groups ?? []}
  var pending:Bool{reviewing || !groups.isEmpty}
  @Published var reviewPauses=false
+ @Published var scriptText=""
+ var hasScript:Bool {!scriptText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+ func chooseScript() {
+  let p=NSOpenPanel();p.canChooseDirectories=false;p.allowsMultipleSelection=false
+  p.allowedContentTypes=[.plainText,UTType(filenameExtension:"md") ?? .plainText]
+  p.message="Выберите TXT или Markdown с текстом, который произносится в ролике."
+  guard p.runModal() == .OK,let url=p.url else{return}
+  do {
+   let values=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
+   guard values.isRegularFile==true,let size=values.fileSize,size<=240000 else {throw CocoaError(.fileReadTooLarge)}
+   let data=try Data(contentsOf:url)
+   guard let str=String(data:data,encoding:.utf8) ?? String(data:data,encoding:.utf16),!str.contains("\0"),str.count<=30000 else {throw CocoaError(.fileReadInapplicableStringEncoding)}
+   scriptText=str.trimmingCharacters(in:.whitespacesAndNewlines)
+   error=""
+  } catch {self.error="Не удалось загрузить сценарий. Нужен текст TXT/MD (UTF-8 или UTF-16, до 30 000 символов)."}
+ }
+ func recommendTakes() {
+  for g in groups.indices {
+   if let i=groups[g].firstIndex(where:{$0.recommended == true}) {choices[g]=i+1}
+  }
+ }
+
  @Published var pauseFrames=[Int]()
  var reviewClips=[ReviewClip]()
  var dateTask:Task<Void,Never>?
@@ -110,7 +138,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
  func audition(_ t:Take) {
   play(URL(fileURLWithPath:t.path),(t.path as NSString).lastPathComponent)
   let start=CMTime(seconds:t.source,preferredTimescale:600)
-  player?.currentItem?.forwardPlaybackEndTime=CMTime(seconds:t.source+Double(t.end-t.start)/30,preferredTimescale:600)
+  player?.currentItem?.forwardPlaybackEndTime=CMTime(seconds:t.sourceEnd ?? (t.source+Double(t.end-t.start)/30),preferredTimescale:600)
   player?.seek(to:start,toleranceBefore:.zero,toleranceAfter:.zero);player?.play()
  }
  func sample(_ start:Int){sampleFrame=start;go("sample")}
@@ -180,7 +208,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
  var editTotal:Int {timeline?.total ?? plan?.total ?? 0}
  var timelineChanged:Bool {timeline?.isModified == true}
  var customFonts:Bool {[options.captionFont,options.accentFont].compactMap{$0}.contains{$0 != "auto"}}
- var capCutCompatible:Bool {capCutTemplatesAvailable && !timelineChanged && !customFonts && !hasMediaTracks}
+ var capCutCompatible:Bool {capCutTemplatesAvailable && !timelineChanged && !customFonts && !hasMediaTracks && options.exportResolution==1080 && (options.exportFPS ?? "30")=="30"}
  func cancelPlaybackBuild() {
   playbackTicket=UUID();playbackTask?.cancel();playbackTask=nil;timelineLoading=false
  }
@@ -256,6 +284,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
  @Published var busy=false
  @Published var progress=0.0
  @Published var job:URL?
+ var stockAutoLastJob:URL?
  @Published var player:AVPlayer?
  @Published var exported=false
  @Published var installed=false
@@ -270,7 +299,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
  var openAfter=false
  var fresh:Bool {exported && currentFormat && lastRows==rows && lastOptions==options && lastTimeline==timeline && savedMediaTracks==mediaTracks && savedTrackStamps==mediaStamps()}
  func reset(_ list:[String]=[]) {
-  if list.isEmpty {captionsOnly=false;reviewPauses=false;pause=0.46}
+  if list.isEmpty {captionsOnly=false;reviewPauses=false;pause=0.46};scriptText=""
   cancelPlaybackBuild();observePlayer(nil);timeline=nil;lastTimeline=nil;playhead=0
   mediaTracks=MediaTracksDocument();savedMediaTracks=MediaTracksDocument();savedTrackStamps=[:];mediaTracksInvalid=false;loadedAudioKey=""
   pauseFrames=[];reviewClips=[];trialResult=nil
@@ -285,7 +314,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
   guard p.runModal() == .OK,let url=p.url else{return}
   if kind==2 {openProject(url)}
   else if kind==0 {_ = acceptMedia(p.urls)}
-  else {let selected=options;reset(p.urls.map{$0.path});options=selected}
+  else {let selected=options,script=scriptText;reset(p.urls.map{$0.path});options=selected;scriptText=script}
  }
  func openProject(_ url:URL) {
   do {
@@ -302,7 +331,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
    ((try? u.resourceValues(forKeys:[.contentTypeKey]))?.contentType?.conforms(to:.movie) == true || ["mp4","mov","m4v","mkv","avi","webm"].contains(u.pathExtension.lowercased()))
   }
   guard !valid.isEmpty else{error="Выберите локальный видеофайл.";return false}
-  let selected=options;reset(valid.map{$0.path});options=selected;queue.load(paths)
+  let selected=options,script=scriptText;reset(valid.map{$0.path});options=selected;scriptText=script;queue.load(paths)
   if paths.count==1 {play(URL(fileURLWithPath:paths[0]),"Исходник")}
   return true
  }
@@ -321,7 +350,9 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
  }
  func loadPlan(_ j:URL)throws {
   let d=try read(Plan.self,j,"plan.json");plan=d;sampleFrame=0
-  captionsOnly=(try? read(Config.self,j,"config.json"))?.captionsOnly == true
+  let config=try? read(Config.self,j,"config.json")
+  captionsOnly=config?.captionsOnly == true
+  scriptText=config?.scriptText ?? ""
   if reviewing {
    let saved=try savedPauseFrames(j)
    reviewClips=try read(PauseTimeline.self,j,"plan.json").clips
@@ -333,7 +364,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
   if pending {
    choices=Array(repeating:-1,count:groups.count)
    options=(try? read(Options.self,j,"options.json")) ?? options
-   status="Есть похожие дубли. Сравните и выберите, что оставить."
+   status=hasScript ? "Дубли сверены со сценарием. Проверьте рекомендуемые варианты." : "Есть похожие дубли. Сравните и выберите, что оставить."
    if let t=groups.first?.first {play(URL(fileURLWithPath:t.path),(t.path as NSString).lastPathComponent);player?.seek(to:CMTime(seconds:t.source,preferredTimescale:600))}
    return
   }
@@ -352,7 +383,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
   installed=fm.fileExists(atPath:j.appendingPathComponent("installed.json").path)
   exported=fm.fileExists(atPath:j.appendingPathComponent("Export/Reel.mp4").path)
   let revision=(try? read(Int.self,j,"Export/revision.json")) ?? 0
-  currentFormat=revision==10
+  currentFormat=revision==13
   trialResult=(try? read(TrialResult.self,j,"trials-result.json"))
   if exported {
    lastRows=(try? read([Cue].self,j,"Export/saved-cues.json")) ?? []
@@ -362,7 +393,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
    play(j.appendingPathComponent("Preview/Reel.mp4"),"Проба")
   } else {play(j.appendingPathComponent(d.voice ?? "Voice.wav"),"Речь")}
   if timeline != nil && (!exported || !fresh || showing=="Речь") {timelinePreview()}
-  status=rows.isEmpty ? "Речь не обнаружена" : (captionsOnly ? "Все паузы сохранены · проверьте слова и акценты" : "Проверьте слова и акценты")
+  status=rows.isEmpty ? "Речь не обнаружена" : (captionsOnly ? "Все паузы сохранены · проверьте слова и акценты" : hasScript ? (d.excluded == nil ? "Сценарий проверен · уверенных повторных дублей нет" : "Дубли по сценарию обработаны · проверьте монтаж") : "Проверьте слова и акценты")
  }
  func listen(_ i:Int) {
   sampleFrame=rows[i].start
@@ -437,7 +468,7 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
     var initial=options
     if captionsOnly {initial.dynamic=false;initial.cinematic=false;initial.cinema=nil;initial.sound=false;initial.enhance=false}
     try store(initial,j,"options.json")
-    try store(Config(paths:paths,pause:captionsOnly ? 0:pause,level:!captionsOnly && level,captionsOnly:captionsOnly,reviewPauses:reviewPauses && pause>0 && !captionsOnly),j,"config.json")
+    try store(Config(paths:paths,pause:captionsOnly ? 0:pause,level:!captionsOnly && level,captionsOnly:captionsOnly,reviewPauses:reviewPauses && pause>0 && !captionsOnly,scriptText:!captionsOnly && hasScript ? scriptText:nil),j,"config.json")
    }
    guard let j=job else{return}
    if action=="apply-pauses" {try store(pauseFrames,j,"pause-choices.json")}
@@ -513,7 +544,8 @@ func seconds(_ f:Int)->String {String(format:"%02d:%02d.%01d",f/1800,f/30%60,f%3
      try store(savedTrackStamps,dir,"saved-track-stamps.json")
      try store(rows,dir,"saved-cues.json");try store(options,dir,"saved-options.json")
     }
-    status=final ? "Экспорт готов · 1080 × 1920" : "Проба готова · 540 × 960"
+    if final,let profile=try? read(ExportFormat.self,dir,"export-format.json") {status="Экспорт готов · \(profile.width) × \(profile.height) · \(profile.fpsLabel) кадр/с"}
+    else {status=final ? "Экспорт готов":"Проба готова · 540 × 960"}
    }
    if action=="export" && transferAfter {go("handoff");return}
    if action=="handoff" {try capcut(j)}
@@ -541,6 +573,10 @@ struct Studio:View {
  @State private var capCutAdvanced=false
  @State private var laneTab=0
  @State private var showTimeline=true
+ @State private var showEditorAssistant=false
+ @State private var showStyleLibrary=false
+ @StateObject private var bridge=MCPBridgeController()
+ @State private var showMCP=false
 
  var cleanup:some View {
   Toggle("Улучшить качество звука",isOn:Binding(get:{m.options.enhance ?? false},set:{m.options.enhance=$0})).help("Уменьшить шум вокруг голоса с помощью RNNoise").font(.callout)
@@ -567,13 +603,15 @@ struct Studio:View {
    ForEach(0..<3,id:\.self){value in
     StudioChoice(icon:["film","viewfinder","film.stack"][value],title:["Базовый","Динамичный","Кинематографичный"][value],detail:["Паузы и точные склейки","Чередование крупности","Акценты и графические вставки"][value],selected:(m.cinemaEnabled ? 2 : (m.options.dynamic == true ? 1 : 0))==value){
      if value==2 && m.timelineChanged {m.error="Кинематографические вставки требуют исходной ленты. Верните изменения или используйте базовый режим.";return}
+     let wasCinema=m.cinemaEnabled
      m.options.dynamic=value != 0;m.options.cinematic=value == 2
+     if value == 2 {m.options.captionStyle="cinematic"} else if wasCinema || m.options.captionStyle == nil {m.options.captionStyle="ordinary";m.options.cinematicCaptions=false}
      if value==2 {cinemaTab=1}
     }
    }
    if m.cinemaEnabled {
     Label("Премиум недвижимость",systemImage:"film.stack").font(.headline).foregroundStyle(gold)
-    Text("Крупные акценты, фото, карты и AI-вставки. После разбора откройте «Эффекты».").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+    Text("Фото, карты и AI-вставки. После разбора откройте «Эффекты» → «Умные вставки».").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
    }
    if m.options.dynamic==true {
     Toggle("Чередовать крупность",isOn:Binding(get:{m.options.framing ?? true},set:{m.options.framing=$0})).help("Приближение на смене фраз с учётом положения лица и разрешения видео")
@@ -617,11 +655,15 @@ struct Studio:View {
     Text(m.timelineChanged ? "Ручные изменения ленты сохранены." : "Автоматическая обрезка выключена. Крупность планов не меняется.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
    } else if !m.pending {
     mode
-    CaptionFontPicker(captionFont:$m.options.captionFont,accentFont:$m.options.accentFont,style:m.cinemaEnabled ? "cinematic":"ordinary")
+    if !m.cinemaEnabled {CaptionStyleGallery(selection:Binding(get:{m.options.titleStyle},set:{value in
+     m.options.captionStyle=value;m.options.cinematicCaptions=value=="cinematic"
+    }),captionFont:m.options.captionFont,accentFont:m.options.accentFont)}
+    CaptionFontPicker(captionFont:$m.options.captionFont,accentFont:$m.options.accentFont,style:m.cinemaEnabled ? "cinematic":m.options.titleStyle)
    }
    if !m.pending && !m.reviewing {
     Divider()
     GradeGallery(selected:Binding(get:{m.options.grade},set:{m.options.colorGrade=$0}))
+    Button {showStyleLibrary=true} label:{Label("Библиотека стилей",systemImage:"books.vertical").frame(maxWidth:.infinity)}.disabled(m.installed)
     Divider()
     if m.trialMode {
      Label("Три заголовка",systemImage:"rectangle.stack").font(.headline).foregroundStyle(gold)
@@ -642,7 +684,9 @@ struct Studio:View {
      Picker("Первые секунды",selection:Binding(get:{m.options.coverSeconds ?? 4},set:{m.options.coverSeconds=$0})){
       Text("3 с").tag(3);Text("4 с").tag(4)
      }.pickerStyle(.segmented)
-     Text("Безопасная зона Instagram · 9:16, 3:4, 4:5. Раздели заголовок знаком | для ручного акцента. Обложка также в JPG.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+     HStack {Text("Высота заголовка");Spacer();Text("Выше / ниже").font(.caption).foregroundStyle(.secondary)}
+     Slider(value:Binding(get:{Double(m.options.coverCenter ?? 349)},set:{m.options.coverCenter=Int($0.rounded())}),in:285...380,step:1).accessibilityLabel("Высота заголовка-обложки")
+     Text("Безопасная зона Instagram · 9:16, 3:4, 4:5 и Reels. Текст по центру; маска защищает читаемость букв. Раздели заголовок знаком | для ручного акцента.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
      if m.plan != nil {Button {m.sample(0)} label:{Label("Проба начала · 5 с",systemImage:"play.rectangle")}}
     } else {Text("Необязательно. Оставьте пустым, если обложка не нужна.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
     }
@@ -656,6 +700,7 @@ struct Studio:View {
     if m.paths.count>1 {Text(m.label).font(.headline)}
     Divider()
     if !m.captionsOnly {
+    ScriptInputPanel(m:m)
     Picker("Паузы",selection:Binding(get:{m.pause==0 ? 2 : (m.reviewPauses ? 1:0)},set:{mode in
      m.reviewPauses=mode==1
      if mode==2 {m.pause=0} else if m.pause==0 {m.pause=0.46}
@@ -693,8 +738,9 @@ struct Studio:View {
      Text("По умолчанию паузы удаляются. Ползунок задаёт, сколько времени оставить. Выбор сохраняется автоматически.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
      Button("Применить и продолжить"){m.go("apply-pauses")}.buttonStyle(.borderedProminent).disabled(m.pauseFrames.count != m.pauses.count)
     } else if m.pending {
-     Text("Похожие дубли").font(.headline).foregroundStyle(gold)
+     Text(m.hasScript ? "Дубли по сценарию":"Похожие дубли").font(.headline).foregroundStyle(gold)
      Text("Выберите один вариант в каждой группе или оставьте все. Исходные файлы сохранятся.").fixedSize(horizontal:false,vertical:true)
+     if m.hasScript {Button("Выбрать рекомендованные"){m.recommendTakes()}.buttonStyle(.bordered)}
      Button("Применить выбор"){m.go("select")}.buttonStyle(.borderedProminent).disabled(m.choices.contains(-1))
     } else {
     if m.trialMode {
@@ -706,7 +752,7 @@ struct Studio:View {
      }
     } else {
     if !m.styledCaption {cleanup}
-    Toggle("За ведущим",isOn:$m.options.behind)
+    Toggle("За ведущим",isOn:$m.options.behind).help("Послойная маска человека: исходник → крупный текст → синхронная копия человека без фона. Обычные белые субтитры остаются читаемыми спереди.")
     if !m.styledCaption {Toggle("Звук акцентов",isOn:$m.options.sound)}
     if m.options.sound && !m.styledCaption {
      VStack(alignment:.leading,spacing:3){
@@ -719,7 +765,20 @@ struct Studio:View {
      Button {m.saveSRT()} label:{Label("Сохранить SRT…",systemImage:"text.bubble").frame(maxWidth:.infinity)}.help("Все фразы, включая акценты, без рендера видео").disabled(m.rows.isEmpty)
     } else {Text(m.cinemaEnabled ? "Премиум · белый / красный" : "Helvetica Neue   Regular / Bold").font(.caption).foregroundStyle(.secondary)}
     Button {m.go("preview")} label:{Label("Проба 540p",systemImage:"play.rectangle").frame(maxWidth:.infinity)}
-    Button {m.export(createProject:projectOnExport)} label:{Label("Экспорт 1080p",systemImage:"square.and.arrow.down").frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).disabled(m.installed)
+    VStack(alignment:.leading,spacing:5) {
+     Text("Качество экспорта").font(.subheadline.weight(.semibold))
+     Picker("Разрешение",selection:Binding(get:{m.options.exportResolution},set:{v in
+      m.options.exportWidth=v
+      if v==2160 && m.options.exportFPS==nil {m.options.exportFPS="source"}
+     })){Text("Full HD").tag(1080);Text("4K").tag(2160)}
+      .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Разрешение экспорта")
+     Picker("Частота кадров",selection:Binding(get:{m.options.exportFPS ?? "30"},set:{m.options.exportFPS=$0})) {
+      Text("Как в исходнике").tag("source");Text("23,976").tag("24000/1001");Text("24").tag("24");Text("25").tag("25");Text("29,97").tag("30000/1001");Text("30").tag("30")
+     }.accessibilityLabel("Частота кадров экспорта")
+     Text(m.options.exportResolution==2160 ? "2160 × 3840 · напрямую из исходников. Проба остаётся 540p.":"1080 × 1920 · вертикальный MP4.").font(.caption).foregroundStyle(.secondary)
+     Text("Исходная частота до 30 fps; при разных частотах — 30. Без интерполяции кадров.").font(.caption2).foregroundStyle(.secondary)
+    }
+    Button {m.export(createProject:projectOnExport)} label:{Label("Экспорт \(m.options.exportResolutionLabel)",systemImage:"square.and.arrow.down").frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).disabled(m.installed)
     if m.capCutTemplatesAvailable {DisclosureGroup("Совместимость с CapCut",isExpanded:$capCutAdvanced){
      Button {m.export(createProject:true,open:true)} label:{Label("Продолжить в CapCut",systemImage:"arrow.up.forward.app").frame(maxWidth:.infinity)}.disabled(m.installed && !m.fresh)
      Toggle("Проект при экспорте",isOn:$projectOnExport).font(.callout)
@@ -735,7 +794,7 @@ struct Studio:View {
    }
    }
    Spacer(minLength:0)
-   if let j=m.job {Button {NSWorkspace.shared.open(m.exported ? j.appendingPathComponent("Export"):j)} label:{Label("Показать файлы",systemImage:"folder")}.buttonStyle(.link)}
+   if let j=m.job {Button {if m.exported {NSWorkspace.shared.activateFileViewerSelecting([j.appendingPathComponent("Export/Reel.mp4")])} else {NSWorkspace.shared.open(j)}} label:{Label("Показать файлы",systemImage:"folder")}.buttonStyle(.link)}
   }.controlSize(.regular).padding(17)
   }.frame(width:272).background(studioPanel)
  }
@@ -764,7 +823,31 @@ struct Studio:View {
  }
  @State private var instagramCrop=0
  @ViewBuilder func cropOverlay() -> some View {
-  if instagramCrop != 0 {
+  if instagramCrop == 3 {
+   GeometryReader { g in
+    let w=g.size.width;let h=g.size.height
+    let icon=max(9,w*0.053)
+    ZStack {
+     HStack(spacing:w*0.045) {
+      Image(systemName:"chevron.left")
+      Text("Reels").fontWeight(.bold)
+      Text("Друзья").opacity(0.60)
+     }.font(.system(size:max(9,w*0.062))).foregroundStyle(.white)
+      .position(x:w*0.40,y:h*0.10)
+     ForEach(Array(zip(["heart","bubble","arrow.2.squarepath","paperplane","bookmark","ellipsis"],[0.57,0.65,0.73,0.80,0.88,0.94])),id:\.0) { item in
+      Image(systemName:item.0).font(.system(size:icon,weight:.medium))
+       .foregroundStyle(.white).position(x:w*0.93,y:h*item.1)
+     }
+     VStack(alignment:.leading,spacing:3) {
+      Text("●  Автор  ·  Подписаться").fontWeight(.semibold)
+      Text("♫  Аудио ролика").opacity(0.8)
+      Text("Описание ролика…").opacity(0.8)
+     }.font(.system(size:max(7,w*0.037))).foregroundStyle(.white)
+      .frame(width:w*0.78,alignment:.leading)
+      .position(x:w*0.43,y:h*0.924)
+    }.shadow(color:.black.opacity(0.8),radius:2,x:0,y:1)
+   }.allowsHitTesting(false).accessibilityHidden(true)
+  } else if instagramCrop != 0 {
    GeometryReader { g in
     let cropHeight=g.size.width*(instagramCrop == 1 ? 4.0/3.0 : 5.0/4.0)
     let inset=max(0,(g.size.height-cropHeight)/2)
@@ -809,7 +892,7 @@ struct Studio:View {
       ZStack {
        VideoPlayer(player:p).frame(width:h*9/16,height:h)
        if m.showing=="Монтажная лента",m.hasMediaTracks {
-        MediaCanvas(document:m.mediaTracks,frame:m.playhead,playing:m.playing,canvas:CGSize(width:h*9/16,height:h))
+        MediaCanvas(document:m.mediaTracks,frame:m.playhead,playing:m.playing,canvas:CGSize(width:h*9/16,height:h),handContext:m.timeline.map{HandTrackingContext(timeline:$0,sources:m.plan?.clips ?? [],options:m.options,captionsOnly:m.captionsOnly,job:m.job)})
        }
       }.frame(width:h*9/16,height:h)
        .overlay {cropOverlay()}.clipShape(RoundedRectangle(cornerRadius:8))
@@ -826,8 +909,8 @@ struct Studio:View {
     }
     Text(seconds(m.playhead)+" / "+seconds(m.editTotal)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
     Spacer(minLength:2)
-    Picker("Рамка Instagram",selection:$instagramCrop){Text("9:16").tag(0);Text("3:4").tag(1);Text("4:5").tag(2)}
-     .pickerStyle(.segmented).labelsHidden().frame(maxWidth:148).accessibilityLabel("Рамка Instagram")
+    Picker("Рамка Instagram",selection:$instagramCrop){Text("9:16").tag(0);Text("3:4").tag(1);Text("4:5").tag(2);Text("Reels").tag(3)}
+     .pickerStyle(.segmented).labelsHidden().frame(maxWidth:195).accessibilityLabel("Рамка Instagram").help("Reels показывает расположение кнопок и подписи; не попадает в MP4.")
    }
    Text(m.showing=="Монтажная лента" ? "Живая лента · точные титры, звук и цвет в пробе":"Предпросмотр результата · рамки не попадают в видео")
     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -860,7 +943,7 @@ struct Studio:View {
      if m.mediaTracksInvalid {
       Label("Файл дополнительных дорожек повреждён; исходный проект сохранён.",systemImage:"exclamationmark.triangle").font(.callout).padding()
      } else {
-      MediaTrackEditor(document:$m.mediaTracks,total:m.editTotal,playhead:m.playhead,busy:m.busy || m.installed,onChange:{m.mediaDidChange()},onSeek:{m.seekMedia($0)})
+      MediaTrackEditor(document:$m.mediaTracks,total:m.editTotal,playhead:m.playhead,busy:m.busy || m.installed,onChange:{m.mediaDidChange()},onSeek:{m.seekMedia($0)},handContext:HandTrackingContext(timeline:doc,sources:m.plan?.clips ?? [],options:m.options,captionsOnly:m.captionsOnly,job:m.job),onTrackStart:{m.player?.pause()})
      }
      }.opacity(laneTab==1 ? 1:0).allowsHitTesting(laneTab==1).accessibilityHidden(laneTab != 1)
     }
@@ -871,7 +954,13 @@ struct Studio:View {
  }
  var editor:some View {
   VStack(spacing:0) {
-   HStack(spacing:0){monitor;Divider();speechInspector}
+   HStack(spacing:0){
+    monitor;Divider()
+    if showEditorAssistant {
+     EditorAssistantPanel(m:m,onClose:{showEditorAssistant=false},onMediaAdded:{laneTab=1;showTimeline=true})
+      .id(m.job)
+    } else {speechInspector}
+   }
     .frame(maxHeight:.infinity)
    if showTimeline {Divider();timelinePane}
   }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -887,13 +976,15 @@ struct Studio:View {
    Text(m.label).font(.system(size:12,weight:.medium)).lineLimit(1).foregroundStyle(.secondary)
    Spacer()
    if m.plan != nil && !m.pending {
+    Button {showMCP=true} label:{Label(bridge.pending != nil ? "MCP •" : bridge.enabled ? "MCP ✓":"MCP",systemImage:"link")}.buttonStyle(.bordered).disabled(m.busy)
+    Button {showEditorAssistant.toggle()} label:{Label(showEditorAssistant ? "К речи":"Чат-режиссёр",systemImage:"sparkles")}.buttonStyle(.bordered).disabled(m.busy || m.installed)
     Button {showTimeline.toggle()} label:{Label(showTimeline ? "Скрыть ленту":"Показать ленту",systemImage:"timeline.selection")}.help("Увеличить область предпросмотра")
     Button { m.saveEdits(); m.reset() } label:{Label("Новый проект",systemImage:"plus")}.disabled(m.busy)
     if m.trialMode {
      Button {m.go("trials")} label:{Label("3 пробных Reels",systemImage:"rectangle.stack")}.buttonStyle(.borderedProminent).disabled(m.busy || !m.options.validTrialTitles)
     } else {
      Button {m.go("preview")} label:{Label("Проба",systemImage:"play.rectangle")}.disabled(m.busy)
-     Button {m.export(createProject:projectOnExport)} label:{Label("Экспорт",systemImage:"square.and.arrow.down")}.buttonStyle(.borderedProminent).disabled(m.busy || m.installed)
+     Button {m.export(createProject:projectOnExport)} label:{Label("Экспорт \(m.options.exportResolutionLabel)",systemImage:"square.and.arrow.down")}.buttonStyle(.borderedProminent).disabled(m.busy || m.installed)
     }
    }
    Button {showHelp=true} label:{Image(systemName:"questionmark.circle").font(.title3)}.buttonStyle(.plain).help("Справка")
@@ -910,7 +1001,9 @@ struct Studio:View {
    }.padding(12)
   }.frame(minWidth:1020,minHeight:680).background(studioBackground).preferredColorScheme(.dark).tint(gold)
   .onChange(of:m.rows){_,_ in m.saveEdits()}.onChange(of:m.options){_,_ in m.saveEdits()}
-  .onChange(of:m.job){_,_ in cinemaTab=m.cinemaEnabled ? 1 : 0;laneTab=0;showTimeline=true}
+  .onReceive(Timer.publish(every:2,on:.main,in:.common).autoconnect()){_ in bridge.tick(m)}
+  .onDisappear{bridge.revoke()}
+  .onChange(of:m.job){_,_ in bridge.revoke();showEditorAssistant=false;cinemaTab=m.cinemaEnabled ? 1 : 0;laneTab=0;showTimeline=true}
   .onChange(of:m.plan?.total){_,_ in if m.hasMediaTracks {laneTab=1}}
   .onChange(of:m.plan?.total){_,_ in if m.cinemaEnabled {cinemaTab=1}}
   .sheet(isPresented:Binding(get:{editing != nil},set:{if !$0{editing=nil}})){
@@ -922,6 +1015,8 @@ struct Studio:View {
      Button("Сохранить"){if let i=editing{m.rows[i].updateText(draft);m.rows[i].uncertain=false;m.sampleFrame=m.rows[i].start;m.saveEdits()};editing=nil}.keyboardShortcut(.defaultAction)}
    }.padding(24).frame(width:470)
   }
+  .sheet(isPresented:$showStyleLibrary){StyleLibraryPanel(m:m,onClose:{showStyleLibrary=false})}
+  .sheet(isPresented:$showMCP){MCPBridgePanel(m:m,bridge:bridge,onClose:{showMCP=false})}
   .sheet(isPresented:$replacing){
    VStack(alignment:.leading,spacing:16){
     Text("Замена во всех субтитрах").font(.title2.bold())

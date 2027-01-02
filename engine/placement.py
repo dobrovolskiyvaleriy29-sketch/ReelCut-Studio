@@ -5,9 +5,16 @@ from contextlib import ExitStack
 # 720x1280 working frame. Conservative intersection of centered 3:4 and 4:5
 # crops, the provided right-side UI guide, and Meta's 14/35/6% ad safe margins.
 # Additional padding for blur/shadow and different phone UI.
-SAFE_LEFT,SAFE_TOP,SAFE_RIGHT,SAFE_BOTTOM=62,212,584,824
-TEXT_X=(SAFE_LEFT+SAFE_RIGHT)//2
-TEXT_Y=750
+# Actual Instagram reference: controls live on the lower right, not the
+# whole height. Keep speech exactly centered, and guard its width instead.
+SAFE_LEFT,SAFE_TOP,SAFE_RIGHT,SAFE_BOTTOM=52,164,630,1000
+UPPER_LEFT,UPPER_RIGHT=52,668
+COVER_TOP=196  # 4:5 centered profile crop begins at y=190
+TEXT_X=360
+TEXT_Y=720
+def horizontal_bounds(y,h=0):
+ return (UPPER_LEFT,UPPER_RIGHT) if y+h/2<675 else (SAFE_LEFT,SAFE_RIGHT)
+
 
 
 def detect(total,first,last):
@@ -69,7 +76,25 @@ def regular_positions(subs,faces):
   i=j
  return positions
 
+def locate_depth(ev,heights):
+ # Place the accent block across the upper outline, not above it. The
+ # original pixels of the person occlude this layer every frame.
+ boxes=ev.pop('_faces',[])
+ raw=sum(heights)
+ scale=min(1.,380/max(1,raw))
+ hs=[max(1,round(h*scale)) for h in heights]
+ total=sum(hs)-sum(min(12,int(min(a,b)*.14)) for a,b in zip(hs,hs[1:]))
+ # Aim for a modest overlap of the lower line and the hair/upper head.
+ # This holds a stable position for the duration of the phrase.
+ head=ev.get('safe')
+ hair=head[1] if head else (min((b[1] for b in boxes),default=390)+28)
+ top=round(hair+min(68,max(28,total*.25))-total)
+ top=max(SAFE_TOP+25,min(SAFE_BOTTOM-total-25,top))
+ ev.update(top=top,behind=True,travel=-min(75,max(0,top-SAFE_TOP-20)),scale=scale)
+
 def locate(ev,heights):
+ if ev.get('depth'):
+  return locate_depth(ev,heights)
  boxes=ev.pop('_faces',[])
  raw=sum(heights)
  scale=min(1.,464/max(1,raw))
@@ -77,18 +102,8 @@ def locate(ev,heights):
  scale=min(scale,max(1,hi-lo-4)/max(1,raw))
  hs=[max(1,round(h*scale)) for h in heights]
  total=sum(hs)-sum(min(12,int(min(a,b)*.14)) for a,b in zip(hs,hs[1:]))
- head=ev.get('safe')
- behind=bool(head and ev['position']!='front' and total+100<head[1]<805 and head[2]-head[0]>86)
- if behind:
-  top=round(head[1]-total+min(22,hs[-1]*.22))
-  # If the mask edge is near a detected forehead, raise the whole
-  # title into the lane just above it instead of dropping to the chest.
-  slot=next(((l,r) for l,r in bands(boxes) if l<=top and r-l>=total and r>=head[1]-140),None)
-  if slot:
-   lo,hi=slot
-   top=min(top,hi-total)
-  else:behind=False
- if not behind:top=int(max(lo,min(TEXT_Y-total/2,hi-total)))
+ behind=False
+ top=int(max(lo,min(TEXT_Y-total/2,hi-total)))
  # The full entrance, including its first blurred frame, stays in the same lane.
  travel=min(124,max(0,hi-top-total)) if top+total/2>=640 else -min(124,max(0,top-lo))
  ev.update(top=top,behind=behind,travel=travel,scale=scale)

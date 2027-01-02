@@ -12,15 +12,16 @@ res="$app/Resources"
 mkdir -p "$app/MacOS" "$res/engine" "$res/assets"
 sources=()
 for f in src/*.swift; do
-  case "$f" in src/Faces.swift|src/Mask.swift) ;; *) sources+=("$f");; esac
+  case "$f" in src/Faces.swift|src/Mask.swift|src/HandPose.swift) ;; *) sources+=("$f");; esac
 done
 swiftc -D PUBLIC_RELEASE -target arm64-apple-macosx14.0 -framework AVKit -framework SwiftUI -framework AppKit -parse-as-library "${sources[@]}" -o "$app/MacOS/ReelCut"
 swiftc -O src/Faces.swift -o "$res/assets/faces"
 swiftc -O src/Mask.swift -o "$res/assets/mask"
+swiftc -O src/HandPose.swift -o "$res/assets/handpose"
 cp engine/*.py "$res/engine/"
 # Proprietary-format CapCut template JSON files intentionally NOT copied.
 for item in lib vosk vosk-model-small-ru-0.22; do
-  cp -R "assets/$item" "$res/assets/"
+  cp -cR "assets/$item" "$res/assets/" || cp -R "assets/$item" "$res/assets/"
 done
 if [[ -f assets/turbo.bin ]]; then cp assets/turbo.bin "$res/assets/"; fi
 find "$res/assets" -type f -name '*.pyc' -delete
@@ -33,8 +34,8 @@ cat > "$app/Info.plist" <<'PL'
 <key>CFBundleExecutable</key><string>ReelCut</string>
 <key>CFBundleIconFile</key><string>ReelCut.icns</string>
 <key>CFBundleIdentifier</key><string>org.reelcut.studio.preview</string>
-<key>CFBundleShortVersionString</key><string>0.11.0</string>
-<key>CFBundleVersion</key><string>17</string>
+<key>CFBundleShortVersionString</key><string>0.11.12</string>
+<key>CFBundleVersion</key><string>29</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>

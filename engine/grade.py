@@ -1,5 +1,6 @@
 """Non-destructive color presets, applied to clean footage before typography."""
 from core import *
+from export_format import video_encoder
 PRESETS={
  'none':'',
  'bright':'eq=contrast=1.015:brightness=0.025:gamma=1.06:saturation=1.015',
@@ -17,7 +18,7 @@ def apply_grade(options,path):
  info('Цветокоррекция',23)
  dest=Path(path).with_name('Clean-grade.mp4')
  try:
-  run('ffmpeg','-y','-nostdin','-v','error','-threads','3','-filter_threads','2','-i',path,'-vf',f,'-map','0:v:0','-map','0:a?','-c:v','libx264','-threads','5','-preset','veryfast','-crf','16','-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',dest)
+  run('ffmpeg','-y','-nostdin','-v','error','-threads','3','-filter_threads','2','-i',path,'-vf',f,'-map','0:v:0','-map','0:a?',*video_encoder(int(probe(path)['streams'][0]['width'])),'-c:a','copy','-movflags','+faststart',dest)
   check(probe(path)['streams'][0]['nb_frames']==probe(dest)['streams'][0]['nb_frames'],'Цветокоррекция изменила длину видео.')
   dest.replace(path)
  finally:dest.unlink(missing_ok=True)

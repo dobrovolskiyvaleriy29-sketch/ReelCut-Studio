@@ -38,7 +38,7 @@ struct CaptionPreset:Identifiable {
  let compactName:String
  let summary:String
  static let all:[Self] = [
-  .init(id:"ordinary",name:"Обычные",compactName:"Обычные",summary:"Белый текст · золотые акценты"),
+  .init(id:"ordinary",name:"Обычные",compactName:"Обычные",summary:"Белая речь · крупные янтарные акценты"),
   .init(id:"cinematic",name:"Кинематографичные",compactName:"Кино",summary:"Белый набор · красный рукописный акцент"),
   .init(id:"lamp",name:"Контрастные",compactName:"Контраст",summary:"Короткая фраза · оранжевое слово")
  ]
@@ -105,7 +105,7 @@ struct CaptionDemo:View {
   } else {
    VStack(spacing:-1*s) {
     Text("ЭТО").font(CaptionFontChoice.face(captionFont,size:11*s,bold:true)).foregroundStyle(.white)
-    Text("ВАЖНО").font(CaptionFontChoice.face(strong,size:18*s,bold:true)).foregroundStyle(gold)
+    Text("ВАЖНО").font(CaptionFontChoice.face(strong,size:21*s,bold:true)).foregroundStyle(LinearGradient(colors:[Color(red:1,green:0.96,blue:0.63),Color(red:1,green:0.78,blue:0.14),Color(red:0.96,green:0.59,blue:0.02)],startPoint:.top,endPoint:.bottom))
      .opacity(fade).offset(y:moving ? 3*s*pow(max(0,1-phase*3),3):0)
    }.lineLimit(1).minimumScaleFactor(0.58)
   }

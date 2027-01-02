@@ -38,6 +38,8 @@ def groups(edits,words):
  return result
 
 def select(d,choice):
+ from dynamic import verify_media
+ verify_media(d['clips'])
  groups=d.get('groups',[])
  check(groups and len(groups)==len(choice),'Выберите дубли.')
  keep=np.ones(d['total'],bool)

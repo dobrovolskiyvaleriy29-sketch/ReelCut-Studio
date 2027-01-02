@@ -12,10 +12,20 @@ struct MediaCanvas:View {
  /// Use the **actual 9:16 monitor rectangle**, not the available
  /// GeometryReader space: a native AVPlayer view may have a wider ideal size.
  let canvas:CGSize
+ var handContext:HandTrackingContext?=nil
+ private var visibleItems:[MediaTrackItem] {
+  document.items.compactMap {item in
+   guard item.isVisual,item.start<=frame,frame<item.end else{return nil}
+   guard let track=item.handTrack else{return item}
+   guard handContext?.allowed==true,handContext?.baseKey==track.baseKey,
+         let center=track.position(frame:frame,x:item.x,y:item.y) else{return nil}
+   var positioned=item;positioned.x=center.x;positioned.y=center.y;return positioned
+  }
+ }
  var body:some View {
   ZStack(alignment:.topLeading) {
    Color.clear.frame(width:canvas.width,height:canvas.height)
-   ForEach(document.items.filter{$0.isVisual && $0.start<=frame && frame<$0.end}) {item in
+   ForEach(visibleItems) {item in
     if item.kind == .image {
      MediaCanvasImage(item:item,canvas:canvas)
     } else {

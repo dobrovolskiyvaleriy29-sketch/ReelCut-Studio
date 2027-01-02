@@ -14,6 +14,7 @@ struct CinemaEffect: Codable, Equatable, Identifiable {
     var images: [String] = []
     var behind: Bool = true
     var result: String? = nil
+    var stockCredit: StockCredit? = nil
 
     var title: String {
         CinemaKind(rawValue: kind)?.title ?? "Эффект"
@@ -164,6 +165,12 @@ func cinemaProposals(rows: [Cue], total: Int) -> [CinemaProposal] {
             var e=item
             e.images=try item.images.map{try managedCinemaAsset($0,item.id)}
             if let result=item.result {e.result=try managedCinemaAsset(result,item.id)}
+            if var credit=e.stockCredit {
+                let source=URL(fileURLWithPath:credit.assetPath).standardizedFileURL.resolvingSymlinksInPath()
+                if let i=item.images.firstIndex(where:{URL(fileURLWithPath:$0).standardizedFileURL.resolvingSymlinksInPath()==source}),i<e.images.count {
+                    credit.assetPath=e.images[i]; e.stockCredit=credit
+                } else {e.stockCredit=nil}
+            }
             var current=cinemaEffects
             if let i=current.firstIndex(where:{$0.id==e.id}){current[i]=e}
             else{current.append(e)}
@@ -172,6 +179,7 @@ func cinemaProposals(rows: [Cue], total: Int) -> [CinemaProposal] {
             saveEdits()
             status="Эффект сохранён · "+seconds(e.start)
             error=""
+            do {try writeStockCredits()} catch {self.error="Эффект сохранён, но файл авторства не создан: "+error.localizedDescription}
             return true
         } catch {
             self.error="Не удалось скопировать выбранный материал в сборку: "+error.localizedDescription
@@ -181,6 +189,7 @@ func cinemaProposals(rows: [Cue], total: Int) -> [CinemaProposal] {
     func deleteCinema(_ id: String) {
         options.cinema=cinemaEffects.filter{$0.id != id}
         saveEdits()
+        do {try writeStockCredits()} catch {self.error=error.localizedDescription}
     }
     func cinemaDirectory(_ effectID:String) -> URL? {
         job?.appendingPathComponent("AI",isDirectory:true).appendingPathComponent(effectID,isDirectory:true)
@@ -212,6 +221,10 @@ struct CinemaPlannerPanel: View {
     @State private var edit: CinemaEffect?
     @State private var selectedCue: Int = -1
     @State private var showProposals=true
+    @State private var showSmart=false
+    @State private var showMotion=false
+    @State private var showRealMap=false
+    @AppStorage("smartStockAuto") private var smartAuto=false
     private var total: Int { m.plan?.total ?? 0 }
     private var proposals: [CinemaProposal] {
         cinemaProposals(rows:m.rows,total:total).filter { p in
@@ -230,6 +243,14 @@ struct CinemaPlannerPanel: View {
             Text("Режиссура кадра").font(.title2.bold())
             Text("Подберите визуальные акценты к речи. Все эффекты применяются только после сохранения; AI запускается отдельно в НейроГенераторе.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            HStack {
+                Button {m.stockAutoLastJob=m.job;showSmart=true} label:{Label("Умные вставки",systemImage:"photo.on.rectangle.angled")}.buttonStyle(.borderedProminent)
+                    .help("Подобрать изображения Openverse и Pexels по общим темам речи")
+                Button {showMotion=true} label:{Label("Моушн-графика",systemImage:"sparkles.tv")}.buttonStyle(.bordered).disabled(m.busy || total<90)
+                if !m.stockCredits.isEmpty {Button("Авторство"){m.copyStockCredits()}.controlSize(.small)}
+                Spacer(minLength:0)
+            }
+            Button {showRealMap=true} label:{Label("Реальная карта",systemImage:"map")}.buttonStyle(.bordered).disabled(m.busy || m.editTotal<150)
             HStack(spacing:10) {
                 Picker("Момент",selection:$selectedCue) {
                     Text("Позиция просмотра · "+seconds(m.sampleFrame)).tag(-1)
@@ -305,6 +326,10 @@ struct CinemaPlannerPanel: View {
         .sheet(item:$edit) { e in
             CinemaEffectEditor(m:m,initial:e,total:total){edit=nil}
         }
+        .sheet(isPresented:$showSmart){SmartInsertPanel(m:m){showSmart=false}}
+        .sheet(isPresented:$showMotion){MotionGraphicsPanel(m:m,initialFrame:at){showMotion=false}}
+        .sheet(isPresented:$showRealMap){RealMapPanel(m:m,initialFrame:at,onClose:{showRealMap=false})}
+        .task(id:m.job){if smartAuto && m.plan != nil && !m.busy && !m.rows.isEmpty && m.job != m.stockAutoLastJob {m.stockAutoLastJob=m.job;showSmart=true}}
     }
 
     private func effectRow(_ e:CinemaEffect)->some View {

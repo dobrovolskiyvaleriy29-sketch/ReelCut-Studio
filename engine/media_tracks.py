@@ -5,8 +5,10 @@ audio is independent of visual opacity. The user's original file is never
 rewritten. No network inputs, generated audio, or shell interpolation.
 """
 from core import *
+from export_format import video_encoder
 import tempfile
 from copy import deepcopy
+import hand_tracking
 
 VERSION=1
 MAX_ITEMS=48
@@ -97,6 +99,9 @@ def validate(doc,total):
     items=doc.get('items')
     check(isinstance(items,list) and len(items)<=MAX_ITEMS,'До 48 дополнительных клипов на ролик.')
     ids=set();cache={};out=[]
+    hand_key=None
+    if any(isinstance(p,dict) and p.get("handTrack") is not None for p in items):
+        hand_key=hand_tracking.project_context(Path.cwd())
     for item in items:
         check(isinstance(item,dict),'Повреждён дополнительный клип.')
         uid=item.get('id');kind=item.get('kind')
@@ -112,6 +117,7 @@ def validate(doc,total):
         check(_number(item.get('x'),0,1) and _number(item.get('y'),0,1)
               and _number(item.get('scale'),.1,1) and _number(item.get('opacity'),0,1)
               and _number(item.get('volume'),0,1),'Некорректные параметры дополнительного клипа.')
+        track=hand_tracking.validate_binding(item,hand_key)
         path=item.get('path')
         check(isinstance(path,str) and len(path)<=4096 and '\x00' not in path and Path(path).is_absolute(),
               'Некорректный путь материала.')
@@ -146,6 +152,7 @@ def validate(doc,total):
             check(m<=actual+2 and s+n<=actual+2,'Длительность исходника изменилась: '+f.name)
         record={k:item[k] for k in ('id','kind','path','start','count','sourceStart','sourceCount','x','y','scale','opacity','volume')}
         record.update(count=n,stamp=stamp,width=w,height=h,available=actual,hasAudio=has_audio)
+        if track is not None:record["handTrack"]=deepcopy(track)
         out.append(record)
     visuals=[p for p in out if p['kind']!='audio' and p['opacity']>0]
     check(len(visuals)<=MAX_VISUALS,'До 16 фото и видео на ролик.')
@@ -174,6 +181,7 @@ def windowed(records,window,total):
         if a>=b:continue
         p=dict(item,start=a-window,count=b-a)
         if item['kind']!='image':p['sourceStart']+=a-item['start']
+        if item.get('handTrack') is not None:p['handOffset']=a-item['start']
         result.append(p)
     return result
 
@@ -201,7 +209,7 @@ def _visual_width(p,canvas):
 
 def apply_visuals(records,path,width,total):
     """Single FFmpeg composition in source z-order, before color and captions."""
-    items=[p for p in records if p['kind']!='audio' and p['opacity']>0]
+    items=[p for p in records if p['kind']!='audio' and p['opacity']>0 and hand_tracking.visual_duration(p)>0]
     if not items:return False
     confirm_sources(items)
     path=Path(path);dest=path.with_name('Clean-media.mp4')
@@ -228,11 +236,12 @@ def apply_visuals(records,path,width,total):
                 graphs.append(f'[{i}:v:0]{chain}[layer{i}]')
                 # Center coordinates are normalized. The output canvas clips
                 # any source portion beyond its own edges; no stretching.
-                x=f'main_w*{p["x"]:.9f}-overlay_w/2';y=f'main_h*{p["y"]:.9f}-overlay_h/2'
-                graphs.append(f"[main{i-1}][layer{i}]overlay=x='{x}':y='{y}':enable='between(n,{a},{a+n-1})':eof_action=pass:repeatlast=0:shortest=0[main{i}]")
+                x=f'main_w*{hand_tracking.coordinate_expression(p,"x")}-overlay_w/2'
+                y=f'main_h*{hand_tracking.coordinate_expression(p,"y")}-overlay_h/2'
+                visible=hand_tracking.visual_duration(p)
+                graphs.append(f"[main{i-1}][layer{i}]overlay=x='{x}':y='{y}':enable='between(n,{a},{a+visible-1})':eof_action=pass:repeatlast=0:shortest=0[main{i}]")
             args+=['-filter_complex_threads','2','-filter_complex',';'.join(graphs),'-map',f'[main{len(items)}]',
-                   '-map','0:a?','-frames:v',str(total),'-c:v','libx264','-threads','4','-preset','veryfast',
-                   '-crf','16','-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart',str(dest)]
+                   '-map','0:a?','-frames:v',str(total),*video_encoder(width),'-c:a','copy','-movflags','+faststart',str(dest)]
             run(*args)
         actual=probe(dest)['streams'][0]
         check(int(actual.get('nb_frames',-1))==total and (int(actual['width']),int(actual['height']))==(width,height),

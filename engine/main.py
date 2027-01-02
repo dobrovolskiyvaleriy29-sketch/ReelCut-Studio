@@ -1,4 +1,5 @@
 from core import *
+from export_format import width_for,fps_for,disk_required,verify_format,display_rate
 import traceback
 def main():
  action=sys.argv[1];job=Path.cwd()
@@ -26,7 +27,9 @@ def main():
   check(False,'Пробные Reels сохраняют исходный ролик. Уберите дополнительные дорожки, чтобы создать пробные ролики.')
  if action in ('handoff','install'):
   ex=job/'Export'
-  check((ex/'revision.json').is_file() and load(ex/'revision.json')==10 and (ex/'saved-media-tracks.json').is_file()
+  profile=load('options.json')
+  check(width_for(profile)==1080 and (profile.get('exportFPS') or '30')=='30','Для переноса редактируемого проекта CapCut выберите Full HD / 30 fps. MP4 поддерживает 4K и исходную частоту.')
+  check((ex/'revision.json').is_file() and load(ex/'revision.json')==13 and (ex/'saved-media-tracks.json').is_file()
         and load(ex/'saved-media-tracks.json')==media_doc and load(ex/'saved-media-tracks-signature.json')==media_tracks.signature([]),
         'Повторите экспорт MP4 с текущими дорожками.')
  if edited and action in ('handoff','install','cinema-prepare'):
@@ -68,9 +71,12 @@ def main():
  if action=='trials':
   from trials import export
   return export(job,d,opt)
- width=1080 if action=='export' else 540
- check(shutil.disk_usage('.').free>max(600000000,int(d['total']/F*(33000000 if width==1080 else 19000000))),'Недостаточно места для рендера.')
- name='Export' if width==1080 else 'Preview'
+ width=width_for(opt) if action=='export' else 540
+ rate=fps_for(opt,d['clips']) if action=='export' else '30'
+ needed=disk_required(d['total'],width);free=shutil.disk_usage('.').free
+ check(free>needed,f'Недостаточно свободного места: нужно {needed/1e9:.1f} ГБ, доступно {free/1e9:.1f} ГБ.')
+ name='Export' if action=='export' else 'Preview'
+ if action=='export':info(f'Экспорт {width} × {width*16//9} · {display_rate(rate)} кадр/с',1)
  if not d.get('config',{}).get('captionsOnly') and (opt.get('dynamic') or opt.get('cinematic')) and opt.get('framing',True):
   from dynamic import plan
   d['motion']=plan(d,opt,job)
@@ -111,7 +117,7 @@ def main():
  key_parts=[d['clips'],d.get('motion'),effect if name!='Sample' else False,width,opt.get('cinematic'),signature,d.get('window'),opt.get('colorGrade')]
  if has_media:key_parts.append(tracks_signature)
  key=digest(json.dumps(key_parts,sort_keys=True).encode())
- visual=digest(json.dumps(['faces-cinema-v6',key,d['rows'],opt['behind'],d.get('window'),opt.get('cinematic'),opt.get('cinematicCaptions'),opt.get('captionStyle'),opt.get('cinema'),opt.get('coverTitle'),opt.get('coverSeconds'),opt.get('captionFont'),opt.get('accentFont'),signature],sort_keys=True).encode())
+ visual=digest(json.dumps(['4k-export-v13',key,rate,d['rows'],opt['behind'],d.get('window'),opt.get('cinematic'),opt.get('cinematicCaptions'),opt.get('captionStyle'),opt.get('cinema'),opt.get('coverTitle'),opt.get('coverSeconds'),opt.get('coverCenter'),opt.get('captionFont'),opt.get('accentFont'),signature],sort_keys=True).encode())
  old=job/name
  Path('Clean.mp4').unlink(missing_ok=True)
  if (old/'source.key').exists() and (old/'source.key').read_text()==key and (old/'Clean.mp4').exists():
@@ -129,20 +135,21 @@ def main():
  preview=old/'Reel.mp4'
  reuse=name=='Sample' and (old/'visual.key').exists() and (old/'visual.key').read_text()==visual and preview.is_file()
  extra_audio=media_tracks.audio_track(active_media,d['total'])
- output(d,opt,width,preview if reuse else None,media_audio=extra_audio)
+ output(d,opt,width,preview if reuse else None,media_audio=extra_audio,final_fps=rate)
  media_tracks.confirm_sources(records)
  del extra_audio
  Path('visual.key').write_text(visual)
  Path('VoiceClean.wav').unlink(missing_ok=True)
- if width==1080 and effect:Path('Voice.wav').rename('VoiceClean.wav')
+ if action=='export' and effect:Path('Voice.wav').rename('VoiceClean.wav')
  else:Path('Voice.wav').unlink()
  if not load('layers.json')['events']:Path('Accents.mov').unlink(missing_ok=True)
  if not opt.get('cinematic'):Path('Cinema.mov').unlink(missing_ok=True)
- if width==1080:
+ if action=='export':
   save('saved-media.json',signature)
   save('AI-ranges.json',ai_ranges(opt,d['total']))
- if width==1080:
-  save('revision.json',10);save('saved-options.json',requested_opt);save('saved-cues.json',rows)
+ if action=='export':
+  save('revision.json',13);save('saved-options.json',requested_opt);save('saved-cues.json',rows)
+  save('export-format.json',verify_format(probe('Reel.mp4')['streams'][0],d['total'],width,rate))
   save('saved-media-tracks.json',media_doc);save('saved-media-tracks-signature.json',tracks_signature)
   if timeline is not None:save('saved-timeline.json',timeline)
   else:Path('saved-timeline.json').unlink(missing_ok=True)

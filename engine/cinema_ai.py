@@ -11,6 +11,7 @@ import shutil
 import subprocess as sp
 import tempfile
 from fractions import Fraction
+from export_format import video_encoder
 
 F = 30
 W, H = 720, 1280
@@ -312,8 +313,7 @@ def apply_results(d, opt, sourcefile, outputfile, width):
     else:
         mapping = labels[0]
     cmd += ['-filter_complex_threads', '2', '-filter_complex', ';'.join(filters), '-map', mapping,
-            '-map', '0:a?', '-c:a', 'copy', '-c:v', 'libx264', '-threads', '4', '-preset', 'veryfast',
-            '-crf', '16', '-pix_fmt', 'yuv420p', '-r', str(F), '-movflags', '+faststart']
+            '-map', '0:a?', '-c:a', 'copy', *video_encoder(width), '-r', str(F), '-movflags', '+faststart']
     with tempfile.TemporaryDirectory(prefix='.cinema-ai-', dir=outputfile.parent) as folder:
         temp = Path(folder) / 'montage.mp4'
         _run(*cmd, temp)

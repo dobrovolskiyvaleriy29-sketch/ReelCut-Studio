@@ -68,6 +68,7 @@ if [[ "${1:-}" == --whisper ]]; then
 fi
 swiftc -O src/Faces.swift -o "$tmp/assets/faces"
 swiftc -O src/Mask.swift -o "$tmp/assets/mask"
+swiftc -O src/HandPose.swift -o "$tmp/assets/handpose"
 "$PY" -I -S - "$tmp/assets" <<'PY'
 import ctypes,sys,pathlib
 a=pathlib.Path(sys.argv[1]);sys.path.insert(0,str(a/"lib"))

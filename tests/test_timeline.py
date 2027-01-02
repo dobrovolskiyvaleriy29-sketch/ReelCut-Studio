@@ -78,7 +78,7 @@ def main():
         assert abs(frequency(a[2*N:15*N])-773)<8
         assert abs(frequency(a[21*N:29*N])-421)<8
         assert load(j/'Export/saved-timeline.json')==docs[0]
-        assert load(j/'Export/revision.json')==10
+        assert load(j/'Export/revision.json')==13
         layers=load(j/'Export/layers.json')
         assert layers['rows']==edited_rows
         assert layers['subs'][0][:2]==[3,13]

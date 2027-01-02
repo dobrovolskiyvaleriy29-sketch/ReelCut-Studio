@@ -1,6 +1,6 @@
 # Contributing
 
-ReelCut aims to let more people create accessible, captioned videos without a recurring cloud subscription. Help is welcomed after the repository is published.
+ReelCut aims to let more people create accessible, captioned videos without a recurring cloud subscription. Help is welcomed.
 
 - File an issue with version, macOS version, expected/actual behavior and a small synthetic or personally authorized sample. Never submit confidential footage, customer details, API keys or full project directories.
 - Prefer one focused PR with a regression test. Describe UI behavior and verify preview/export agreement.

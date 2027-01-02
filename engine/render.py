@@ -1,6 +1,9 @@
 from core import *
 import placement
 import fonts
+from export_format import video_encoder,verify_format
+import zlib
+from depth_readability import GlyphLine,title_lines,forecast_array,quality,GRID,LETTER_MIN,DIGIT_MIN
 from functools import lru_cache
 from contextlib import ExitStack
 W,H=720,1280
@@ -87,7 +90,7 @@ def arrange_lamp(rows,total):
     k+=1
    if k==nt-1 and b-times[k]<5 and len(' '.join(tokens[i:]))<=35:k=nt
    if times[k]>times[i]:
-    events.append(dict(a=times[i],b=times[k],lines=[[times[i],' '.join(tokens[i:k]),'lamp',0]],lampWords=tokens[i:k],lampHot=[j-i for j in range(i,k) if j in hot],position='front',index=len(events)+1))
+    events.append(dict(a=times[i],b=times[k],lines=[[times[i],' '.join(tokens[i:k]),'lamp',0]],lampWords=tokens[i:k],lampHot=[j-i for j in range(i,k) if j in hot],position=row['position'] if any(j in hot for j in range(i,k)) else 'front',index=len(events)+1))
    i=k
  return events,[],np.zeros((total*N,2),dtype='f')
 
@@ -146,6 +149,17 @@ def glyph(word,sz,bold,family=None):
  for ch in word:
   d.text((round(x),sz*3),ch,font=f,anchor='ls',fill=255);x+=f.getlength(ch)+spacing
  return canvas.crop(canvas.getbbox())
+def classic_glyph(word,heavy=True):
+ path=Path.home()/'Library/Fonts/Inter-VariableFont_opsz,wght.ttf'
+ try:
+  f=ImageFont.truetype(str(path),320)
+  axes=f.get_variation_axes()
+  f.set_variation_by_axes([min(q['maximum'],max(q['minimum'],850 if q['name']==b'Weight' and heavy else 740 if q['name']==b'Weight' else q['default'])) for q in axes])
+ except (OSError,AttributeError,ValueError):return glyph(word,160,True)
+ b=f.getbbox(word);m=Image.new('L',(max(1,b[2]-b[0]+16),max(1,b[3]-b[1]+16)))
+ ImageDraw.Draw(m).text((8-b[0],8-b[1]),word,font=f,fill=255)
+ return m.crop(m.getbbox()) if m.getbbox() else glyph(word,160,True)
+
 def script_glyph(word,family=None):
  # Bella Script CYR is a local user-installed font, never copied into the app.
  # Georgia covers Cyrillic and makes the fallback intentional/legible.
@@ -164,23 +178,37 @@ def script_glyph(word,family=None):
 def label(word,kind,caption_font=None,accent_font=None):
  family=accent_font if kind not in ('regular','white') and accent_font else caption_font
  if kind=='script':m=script_glyph(word,accent_font)
+ elif kind in ('white','gold','orange') and not family:m=classic_glyph(word,kind!='white')
  else:m=glyph(word,160,kind!='regular',family)
  if kind=='regular':z=min(.224,617/m.width)
  elif kind=='white':z=min(.313,535/m.width,103/m.height)
  elif kind=='script':z=min(.68,595/m.width,136/m.height)
  elif kind=='metric':z=min(.83,618/m.width,186/m.height)
  else:z=min(.73,595/m.width,156/m.height)
- z=min(z,(placement.SAFE_RIGHT-placement.SAFE_LEFT-40)/m.width)
+ z=min(z,(2*(placement.SAFE_RIGHT-20-placement.TEXT_X) if kind=='regular' else placement.UPPER_RIGHT-placement.UPPER_LEFT-40)/m.width)
  return m.resize((max(1,round(m.width*z)),max(1,round(m.height*z))),Image.Resampling.LANCZOS)
-def paint(im,layer,word,kind,x,y,age=9,dr=0,protect=None,scale=1.,travel=184,font_pair=(None,None)):
+def amber_ink(alpha,kind='gold'):
+ box=alpha.getbbox()
+ top,bottom=(box[1],box[3]) if box else (0,alpha.height)
+ t=np.clip((np.arange(alpha.height,dtype='f')-top)/max(1,bottom-top-1),0,1)
+ palette=((255,246,161),(255,209,30),(245,150,4)) if kind=='gold' else ((255,213,120),(255,150,18),(231,81,0))
+ rgb=np.stack([np.interp(t,[0,.46,1],[v[c] for v in palette]) for c in range(3)],axis=1).astype('uint8')
+ return Image.fromarray(np.broadcast_to(rgb[:,None,:],(alpha.height,alpha.width,3)).copy())
+
+def paint(im,layer,word,kind,x,y,age=9,dr=0,protect=None,scale=1.,travel=184,font_pair=(None,None),anchored=False):
  m=label(word,kind,*font_pair);f=max(0,1-age/.185)**3
  if scale<1:
   m=m.resize((max(1,round(m.width*scale)),max(1,round(m.height*scale))),Image.Resampling.LANCZOS)
- x+=dr*365*f;y+=(0 if dr else travel)*f
+ if not anchored:x+=dr*365*f;y+=(0 if dr else travel)*f
  # Clamp the entire glyph including motion into the safe rectangle; do not crop it.
- x=max(placement.SAFE_LEFT+20+m.width/2,min(x,placement.SAFE_RIGHT-20-m.width/2))
+ left,right=placement.horizontal_bounds(y,m.height)
+ if m.width>2*(right-20-placement.TEXT_X):
+  zz=2*(right-20-placement.TEXT_X)/m.width;m=m.resize((max(1,round(m.width*zz)),max(1,round(m.height*zz))),Image.Resampling.LANCZOS)
+ x=max(left+20+m.width/2,min(x,right-20-m.width/2))
  y=max(placement.SAFE_TOP+20+m.height/2,min(y,placement.SAFE_BOTTOM-20-m.height/2))
- if f>.007:
+ if anchored:
+  if age<.10:m=m.point(lambda v:round(v*min(1,.42+age*7)))
+ elif f>.007:
   w,h=m.size;sm=(max(1,round(w/(1+f*47))),h) if dr else (w,max(1,round(h/(1+f*32))))
   m=m.resize(sm,Image.Resampling.BILINEAR).resize((w,h),Image.Resampling.BILINEAR).point(lambda v:v*min(1,.28+age*15))
  z=Image.new('L',(W,H));z.paste(m,(round(x-m.width/2),round(y-m.height/2)))
@@ -199,32 +227,158 @@ def paint(im,layer,word,kind,x,y,age=9,dr=0,protect=None,scale=1.,travel=184,fon
   edge=Image.new('RGBA',z.size,(255,239,232,0));edge.putalpha(rim);sh.alpha_composite(edge)
   ink=Image.new('RGBA',z.size,(171,25,37,0))
  else:
-  base=im.crop(box);base.paste(layer.crop(box),mask=layer.crop(box).getchannel('A'))
-  g=np.asarray(base.convert('L').filter(ImageFilter.GaussianBlur(1.6)),dtype='f')/255
-  tone=np.clip(1-g*1.08+.05*np.cos(np.arange(z.width)*6/z.width+age*3),0,1)
-  rgb=np.zeros((*g.shape,3),np.uint8);rgb[:,:,0]=255;rgb[:,:,1]=161+92*tone if kind=='gold' else 101+122*tone;rgb[:,:,2]=2+7*tone
-  ink=Image.fromarray(rgb)
+  ink=amber_ink(z,kind)
  ink.putalpha(z);sh.alpha_composite(ink);layer.alpha_composite(sh,box[:2])
 def segment(person,im):
- person.stdin.write(im.resize((432,768)).tobytes('raw','BGRA') if im.mode=='RGBA' else im.resize((432,768)).convert('RGBA').tobytes('raw','BGRA'))
+ person.stdin.write(im.resize((432,768),Image.Resampling.BILINEAR).convert('RGBA').tobytes('raw','BGRA'))
  person.stdin.flush()
- w,h=map(int,person.stdout.readline().split())
- return Image.frombytes('L',(w,h),person.stdout.read(w*h)).point(lambda p:min(255,max(0,(p-18)*2.6))).filter(ImageFilter.MaxFilter(3)).resize((W,H))
-def compose(im,ev,n,mask,font_pair=(None,None)):
- if 'lampWords' in ev:return compose_lamp(ev,n,font_pair)
+ line=person.stdout.readline()
+ check(bool(line),'Не удалось построить маску ведущего.')
+ w,h=map(int,line.split())
+ check(0<w<=1024 and 0<h<=2048,'Неверный размер маски ведущего.')
+ data=person.stdout.read(w*h)
+ check(len(data)==w*h,'Маска ведущего получена не полностью.')
+ # Keep the full 8-bit alpha, with a conservative anti-halo edge. Do
+ # not replace the shape with face boxes or remove rectangular areas.
+ matte=Image.frombytes('L',(w,h),data).resize((W,H),Image.Resampling.BILINEAR)
+ matte=matte.point(lambda p:min(255,max(0,round((p-12)*255/191))))
+ return matte.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(.7))
+
+def depth_overlay(text,matte):
+ # Three layers: clean background -> unchanged full text -> identical
+ # synchronized clean frame with its person alpha on top. Because the
+ # two video layers are pixel-identical, collapse the top foreground
+ # into the text's alpha: A_out=A_text*(1-A_person). This is exactly
+ # the same source-over composite, including fractional hair/hand edges.
+ # Retains a transparent, reusable text track for CapCut handoff.
+ result=text.copy()
+ result.putalpha(ImageChops.multiply(text.getchannel('A'),ImageOps.invert(matte)))
+ return result
+
+def validate_matte(matte,faces,n):
+ # Vision can miss a close-up; do not silently render text on a known
+ # face. Refuse the unsafe frame rather than paint a rectangle or move
+ # the caption and claim that it is behind the person.
+ for x,y,w,h in faces[n]:
+  if w<12 or h<12:continue
+  xx=int((x+w*.5)*W/324);yy=int((y+h*.46)*H/576)
+  if 0<=xx<W and 0<=yy<H:
+   check(matte.getpixel((xx,yy))>=180,'Маска ведущего потеряла лицо. Сделайте пробу или выберите «Спереди» для этого акцента.')
+
+def apply_depth(layer,ev,mask):
+ if ev.get('depth') and mask is not None:
+  ev['_overlap']=bool(ImageChops.multiply(layer.getchannel('A'),mask).getbbox())
+  return depth_overlay(layer,mask)
+ return layer
+
+def depth_layout(ev,matte,font_pair):
+ # The matte is the union over the entire phrase. A single stable
+ # layout must preserve every individual glyph even when the head moves.
+ lines=ev['lines'];glyphs=[label(t,c,*font_pair) for _,t,c,_ in lines]
+ raw=sum(m.height for m in glyphs);base=min(1.,380/max(1,raw))
+ box=matte.getbbox();hair=box[1] if box else 390
+ small=forecast_array(matte);best=None
+ target= DIGIT_MIN if any(any(c.isdigit() for c in t) for _,t,_,_ in lines) else LETTER_MIN
+ for scale in ((base,base*.92,base*.82,base*.72,base*.62,base*.52,base*.44,base*.38) if ev.get("hero_only") else (base,base*.92,base*.82,base*.72,base*.62,base*.52)):
+  hs=[max(1,round(m.height*scale)) for m in glyphs]
+  widths=[max(1,round(m.width*scale)) for m in glyphs]
+  total=sum(hs)-sum(min(12,int(min(a,b)*.14)) for a,b in zip(hs,hs[1:]))
+  if total>placement.SAFE_BOTTOM-placement.SAFE_TOP-40:continue
+  top_min=placement.SAFE_TOP+12;top_max=min(700,placement.SAFE_BOTTOM-total-20)
+  top_pref=max(top_min,min(top_max,hair+round(total*.10)-total))
+  tops=sorted({top_min,int(top_pref),*(max(top_min,min(top_max,int(y))) for y in range(int(hair-total-80),int(hair+230),12))})
+  masks=[GlyphLine(m.resize((w,h),Image.Resampling.LANCZOS),t) for m,w,h,(_,t,_,_) in zip(glyphs,widths,hs,lines)]
+  left=max(placement.TEXT_X-32,placement.UPPER_LEFT+20+max(widths)//2);right=min(placement.TEXT_X+32,placement.UPPER_RIGHT-20-max(widths)//2)
+  if left>right:continue
+  centers=sorted({int(left),int(right),int(max(left,min(right,placement.TEXT_X))),*range(int(left),int(right)+1,16)})
+  for top in tops:
+   for x in centers:
+    y=top;vis=[];means=[]
+    for i,((_,_,kind,dr),g,ww,hh) in enumerate(zip(lines,masks,widths,hs)):
+     xx=max(placement.UPPER_LEFT+20+ww/2,min(x+dr*22,placement.UPPER_RIGHT-20-ww/2))
+     gx=round((xx-ww/2)/GRID);gy=round(y/GRID)
+     mn,avg=g.score(small,gx,gy);vis.append(mn);means.append(avg)
+     y+=hh-(min(12,int(min(hh,hs[i+1])*.14)) if i+1<len(hs) else 0)
+    minimum=min(vis);mean=float(np.mean(means))
+    rank=quality(minimum,mean,scale/base,1-minimum,.0012*abs(top-top_pref)+.006*abs(x-placement.TEXT_X),threshold=target)
+    choice=(rank,x,top,scale,minimum,mean)
+    if best is None or rank>best[0]:best=choice
+  if best and best[0][0] and scale<=base*.72:break
+ if (best is None or not best[0][0] or best[3]<base*.75) and not ev.get('hero_only'):
+  hero=[line for line in lines if line[2] not in ('white','regular')]
+  if hero and len(hero)<len(lines):
+   sub=dict(a=ev['a'],b=ev['b'],lines=hero,hero_only=True,depth=True,position='auto')
+   depth_layout(sub,matte,font_pair)
+   if not sub.get('depth_fallback') and sub.get('visibility',0)>=target-.005:
+    ev.update(hero_layout=sub,behind=True,visibility=sub['visibility'],top=sub['top'],scale=sub['scale'],x=sub['x'])
+    ev.pop('_faces',None);return
+ if best is None or not best[0][0]:
+  # In a tight shot there may be no readable background behind the host.
+  # Keep spoken words as readable white foreground captions, never a
+  # large accent over a face. The UI/export explicitly records fallback.
+  ev.pop('_faces',None)
+  ev.update(depth_fallback=True,behind=False,visibility=round(best[4],3) if best else 0)
+  return
+ _,x,top,scale,minimum,mean=best
+ ev.pop('_faces',None)
+ ev.update(x=x,top=top,scale=scale,behind=True,travel=0,visibility=round(minimum,3))
+
+def readable_fallback(im,ev,n,font_pair):
+ layer=Image.new('RGBA',(W,H))
+ text=' '.join(t for k,t,c,dr in ev['lines'] if k<=n)
+ if not text:return layer
+ # Place complete fallback speech in lower lane, split long phrases.
+ words=text.split();parts=[];line=''
+ for word in words:
+  if line and len(line+' '+word)>24:parts.append(line);line=word
+  else:line=(line+' '+word).strip()
+ if line:parts.append(line)
+ if len(parts)>3:parts=parts[-3:]
+ y=placement.TEXT_Y-(len(parts)-1)*29
+ for part in parts:
+  paint(im,layer,part,'regular',placement.TEXT_X,y,font_pair=font_pair)
+  y+=58
+ return layer
+
+def compose(im,ev,n,mask,font_pair=(None,None),forecast=None):
+ if 'lampWords' in ev:
+  if ev.get('depth') and mask is not None and 'top' not in ev:
+   # Compact style also checks its combined line, rather than cutting a word.
+   cap=lamp_phrase(tuple(ev['lampWords']),tuple(ev['lampHot']),*font_pair)
+   best=readable_header(cap,forecast or mask,compact=True)
+   if best is None:ev.update(depth_fallback=True,behind=False)
+   else:ev.update(lamp_layer=best,behind=True,top=0,scale=1.)
+  if ev.get('depth_fallback'):return readable_fallback(im,ev,n,font_pair)
+  layer=ev.get('lamp_layer') if ev.get('depth') and ev.get('lamp_layer') is not None else compose_lamp(ev,n,font_pair)
+  return apply_depth(layer,ev,mask)
  layer=Image.new('RGBA',(W,H));lines=ev['lines'];pos=ev['position']
  heights=[label(t,c,*font_pair).height for k,t,c,d in lines]
- if 'top' not in ev:placement.locate(ev,heights)
+ if 'top' not in ev and not ev.get('depth_fallback'):
+  if ev.get('depth') and mask is not None:depth_layout(ev,forecast or mask,font_pair)
+  else:placement.locate(ev,heights)
+ if ev.get('depth_fallback'):
+  # Retain the original accent typography even where a full-depth
+  # composition is physically impossible. Position it at chest level.
+  if 'front_layout' not in ev:
+   ev['front_layout']=dict(a=ev['a'],b=ev['b'],lines=ev['lines'],position='front',depth=False,_faces=[])
+  return compose(im,ev['front_layout'],n,None,font_pair)
+ if ev.get('hero_layout'):
+  hero=compose(im,ev['hero_layout'],n,mask,font_pair)
+  ev['_overlap']=ev['hero_layout'].pop('_overlap',False)
+  active_context=[t for k,t,c,dr in ev['lines'] if k<=n and c in ('white','regular')]
+  context=active_context[-1] if active_context else ''
+  if context:paint(im,hero,context,'regular',placement.TEXT_X,placement.TEXT_Y,font_pair=font_pair)
+  return hero
  scale=ev['scale']
  heights=[max(1,round(h*scale)) for h in heights]
  y=ev['top']
  for i,(k,t,c,dr) in enumerate(lines):
   h=heights[i]
   if n>=k:
-   x=placement.TEXT_X+dr*22
-   paint(im,layer,t,c,x,y+h/2,(n-k+.5)/F,dr,mask if ev['behind'] else None,scale,ev['travel'],font_pair)
+   x=ev.get('x',placement.TEXT_X)+dr*22
+   paint(im,layer,t,c,x,y+h/2,(n-k+.5)/F,dr,None,scale,ev['travel'],font_pair,anchored=ev.get('depth',False))
   y+=h-(min(12,int(min(h,heights[i+1])*.14)) if i+1<len(lines) else 0)
- return layer
+ return apply_depth(layer,ev,mask)
 def pipe(stack,args,reading=False):
  p=sp.Popen(['ffmpeg','-v','error','-y','-threads','3','-filter_threads','2',*map(str,args)],stdout=sp.PIPE if reading else None,stdin=None if reading else sp.PIPE)
  stack.callback(lambda: p.terminate() if p.poll() is None else None)
@@ -235,7 +389,7 @@ def clean(d,width):
   return render_clean(d,width)
  h=width*16//9
  with ExitStack() as stack:
-  enc=pipe(stack,['-f','rawvideo','-pix_fmt','yuv420p','-s',f'{width}x{h}','-r',F,'-i','-','-i','Voice.wav','-c:v','libx264','-threads','5','-preset','veryfast','-crf','16','-c:a','aac','-b:a','192k','-movflags','+faststart','Clean.mp4'])
+  enc=pipe(stack,['-f','rawvideo','-pix_fmt','yuv420p','-s',f'{width}x{h}','-r',F,'-i','-','-i','Voice.wav',*video_encoder(width),'-c:a','aac','-b:a','192k','-movflags','+faststart','Clean.mp4'])
   for c in d['clips']:
    info('Собираю монтаж',2+int(21*c['at']/d['total']))
    path=Path(c['path'])
@@ -329,7 +483,7 @@ def cover_wrap(text,limit):
  if line:lines.append(line)
  return lines
 
-def cover_layer(title,cinematic=True,font_pair=(None,None)):
+def cover_layer(title,cinematic=True,font_pair=(None,None),center=349):
  # The same fonts and colours as the chosen caption preset; a composed headline,
  # not a strip of subtitle-sized lettering. Keep it in the central profile crop.
  caption_font,accent_font=font_pair
@@ -345,9 +499,9 @@ def cover_layer(title,cinematic=True,font_pair=(None,None)):
   for txt in cover_wrap(accent.upper(),22):items.append((lamp_cover_glyph(txt,accent_font or caption_font),'lampAccent',103,470))
  else:
   for txt in cover_wrap(display,22):
-   items.append((glyph(txt,160,True,caption_font),'white' if cinematic else 'gold',112 if len(display)<15 else 102,470))
+   items.append(((classic_glyph(txt,False) if not cinematic and not caption_font else glyph(txt,160,True,caption_font)),'white',112 if len(display)<15 else 102,470))
   for txt in cover_wrap(sub,26):
-   items.append((script_glyph(txt,accent_font) if cinematic else glyph(txt,160,False,accent_font or caption_font),'script' if cinematic else 'regular',91 if cinematic else 78,470))
+   items.append((script_glyph(txt,accent_font) if cinematic else (classic_glyph(txt.upper()) if not (accent_font or caption_font) else glyph(txt.upper(),160,True,accent_font or caption_font)),'script' if cinematic else 'gold',91 if cinematic else 106,470))
  # Independently size each line so a short metric can fill the width. Then
  # shrink the block only when a long headline needs extra rows.
  sizes=[]
@@ -359,7 +513,7 @@ def cover_layer(title,cinematic=True,font_pair=(None,None)):
  if total>available:
   z=(available-gap*(len(items)-1))/max(1,sum(h for w,h in sizes))
   sizes=[(max(1,round(w*z)),max(1,round(h*z))) for w,h in sizes]
- y=round(349-(sum(h for w,h in sizes)+gap*(len(items)-1))/2)
+ y=round(max(285,min(380,int(center)))-(sum(h for w,h in sizes)+gap*(len(items)-1))/2)
  layer=Image.new('RGBA',(W,H))
  for (mask,kind,_,_),(w,h) in zip(items,sizes):
   mask=mask.resize((w,h),Image.Resampling.LANCZOS)
@@ -372,9 +526,101 @@ def cover_layer(title,cinematic=True,font_pair=(None,None)):
    rim=z.filter(ImageFilter.MaxFilter(5)).point(lambda p:p*.85)
    edge=Image.new('RGBA',(W,H),(255,239,232,0));edge.putalpha(rim);layer.alpha_composite(edge)
   color={'script':(171,25,37),'gold':(255,208,22),'white':(255,254,251),'regular':(255,254,251),'lampAccent':(255,80,0)}[kind]
-  ink=Image.new('RGBA',(W,H),(*color,0));ink.putalpha(z)
+  ink=amber_ink(z,kind) if kind=='gold' else Image.new('RGBA',(W,H),(*color,0));ink.putalpha(z)
   layer.alpha_composite(ink);y+=h+gap
  return layer
+
+def readable_header(header,matte,compact=False,return_meta=False):
+ bb=header.getbbox()
+ if not bb:return (header,1.,False,1.) if return_meta else header
+ crop=header.crop(bb);cx=(bb[0]+bb[2])/2;cy=(bb[1]+bb[3])/2
+ ms=forecast_array(matte);best=None
+ # Keep the title in the profile crop and in the upper half. If close-up
+ # leaves no space above, a small side shift is preferable to hidden glyphs.
+ for z in ((1,.94,.86,.78,.70,.62,.54,.46) if compact else (1,.95,.90,.84,.78,.72)):
+  w,h=max(1,round(crop.width*z)),max(1,round(crop.height*z))
+  if w>placement.UPPER_RIGHT-placement.UPPER_LEFT-6:continue
+  img=crop.resize((w,h),Image.Resampling.LANCZOS);glyphs=title_lines(img)
+  if not glyphs:continue
+  left=max(placement.UPPER_LEFT+4,round(placement.TEXT_X-w/2-18));right=min(placement.UPPER_RIGHT-w-4,round(placement.TEXT_X-w/2+18))
+  if left>right:continue
+  xs=sorted({left,right,int(max(left,min(right,placement.TEXT_X-w/2))),*range(left,right+1,9)})
+  top=(placement.SAFE_TOP if compact else placement.COVER_TOP)+3
+  # Compact caption can use all safe canvas; opening title stays in upper area.
+  bottom=(placement.SAFE_BOTTOM if compact else 445)-h-4
+  if bottom<top:continue
+  ys=sorted({top,bottom,round(max(top,min(bottom,cy-h/2))),*range(top,bottom+1,9)})
+  for x in xs:
+   for y in ys:
+    vis=[];means=[]
+    for dy,line in glyphs:
+     a,b=line.score(ms,round(x/GRID),round((y+dy)/GRID));vis.append(a);means.append(b)
+    mn=min(vis);avg=float(np.mean(means))
+    rank=quality(mn,avg,z,1-mn,.0012*abs(y+h/2-cy)+.0055*abs(x+w/2-placement.TEXT_X))
+    if best is None or rank>best[0]:best=(rank,x,y,img,mn,z)
+  if best and best[0][0] and z<=.70:break
+ if best is None or not best[0][0]:
+  return (None,best[4] if best else 0.,True,0.) if return_meta else None
+ _,x,y,img,mn,z=best;out=Image.new('RGBA',(W,H));out.alpha_composite(img,(x,y))
+ return (out,mn,False,z) if return_meta else out
+
+def depth_header_layout(header,matte):
+ return readable_header(header,matte)
+
+def shifted_matte(matte,dy):
+ if not dy:return matte
+ out=Image.new('L',(W,H));out.paste(matte.crop((0,0,W,H-dy)),(0,dy));return out
+
+def cover_choice(header,union,can_reframe=True):
+ placed,mn,fallback,z=readable_header(header,union,return_meta=True)
+ if placed is not None and z>=.88:return placed,mn,False,0,z
+ if can_reframe and union.crop((0,0,W,155)).getextrema()[1]<24:
+  for shift in (48,72,96,120,144):
+   alt,mn2,bad,z2=readable_header(header,shifted_matte(union,shift),return_meta=True)
+   if alt is not None and z2>=.88 and mn2>=LETTER_MIN:return alt,mn2,False,shift,z2
+ if placed is not None:return placed,mn,False,0,z
+ return None,mn,True,0,0.
+
+def reframing_allowed(d,cover,cinema_events):
+ if d.get('config',{}).get('captionsOnly'):return False
+ if any(e['a']<cover['b'] for e in cinema_events):return False
+ # Explicit other visual layers must not be shifted from their authored positions.
+ file=Path.cwd().parent/'media-tracks.json'
+ if file.is_file():
+  for item in load(file).get('items',[]):
+   if item.get('kind') in ('video','image') and item.get('start',0)<d.get('window',0)+cover['b'] and item.get('start',0)+item.get('count',0)>d.get('window',0):return False
+ return True
+
+def reframe_cover(width,dy,end):
+ # Only the intro is translated, with a mirrored strip of its existing top
+ # background. The original frames and other intervals are kept as-is in
+ # Clean.mp4. Export and CapCut handoff use the reframed base on this range.
+ height=width*16//9;s=round(dy*width/720/2)*2
+ filt=f"[0:v]split=2[a][b];[b]pad={width}:{height+s}:0:{s},fillborders=top={s}:mode=mirror,crop={width}:{height}:0:0[c];[a][c]overlay=enable='lt(t,{end/30:.9f})':shortest=1[v]"
+ run('ffmpeg','-nostdin','-v','error','-y','-threads','3','-i','Clean.mp4','-filter_complex_threads','2','-filter_complex',filt,'-map','[v]','-map','0:a',*video_encoder(width),'-c:a','copy','DepthClean.mp4')
+ check(int(probe('DepthClean.mp4')['streams'][0]['nb_frames'])==int(probe('Clean.mp4')['streams'][0]['nb_frames']),'Ошибка длины кадрирования обложки.')
+
+def depth_forecasts(d,indices,cover,options,faces):
+ # Decode once in a prepass. Lossless compressed mattes keep RAM bounded;
+ # the maximum union over each event guarantees visibility on all frames.
+ if not options.get('behind') or not (cover or any(e['position']!='front' for e in indices.values())):return {},{},None
+ masks={};unions={};title_union=None
+ with ExitStack() as stack:
+  dec=pipe(stack,['-i','Clean.mp4','-an','-vf','scale=720:1280','-pix_fmt','rgb24','-f','rawvideo','-'],True)
+  person=sp.Popen([AS/'mask'],stdin=sp.PIPE,stdout=sp.PIPE)
+  stack.callback(lambda:person.terminate() if person.poll() is None else None)
+  for n in range(d['total']):
+   buf=dec.stdout.read(W*H*3);check(len(buf)==W*H*3,'Ошибка чтения кадра для маски.')
+   ev=indices.get(n);is_cover=cover is not None and n<cover['b']
+   if not is_cover and not (ev is not None and ev['position']!='front'):continue
+   im=Image.frombytes('RGB',(W,H),buf);matte=segment(person,im);validate_matte(matte,faces,n)
+   masks[n]=zlib.compress(matte.tobytes(),1)
+   if is_cover:title_union=matte if title_union is None else ImageChops.lighter(title_union,matte)
+   elif ev is not None:
+    k=ev['a'];unions[k]=matte if k not in unions else ImageChops.lighter(unions[k],matte)
+   if n%15==0:info('Проверяю видимость букв по всей фразе',66+int(9*n/max(1,d['total'])))
+  person.stdin.close();check(person.wait()==0 and dec.wait()==0,'Ошибка прохода по маскам.')
+ return masks,unions,title_union
 
 def opening_captions(rows,events,subs,full,window,length,cover):
  # Selected words remain styled after the intro. Inside it, use compact,
@@ -387,14 +633,14 @@ def opening_captions(rows,events,subs,full,window,length,cover):
  later=[[max(a,end),b,t] for a,b,t in subs if b>end]
  return [{**e,'a':max(e['a'],end)} for e in events if e['b']>end],lower+later
 
-def output(d,options,width,cached=None,trial=False,media_audio=None):
+def output(d,options,width,cached=None,trial=False,media_audio=None,final_fps='30'):
  font_pair=fonts.selected(options)
  full_cinema=bool(options.get('cinematic')) and not d.get('config',{}).get('captionsOnly')
  caption_only=bool(d.get('config',{}).get('captionsOnly'))
- caption_lamp=caption_only and options.get('captionStyle')=='lamp'
- caption_cinema=caption_only and not caption_lamp and (options.get('captionStyle')=='cinematic' or options.get('cinematicCaptions'))
- style='lamp' if caption_lamp else (full_cinema or caption_cinema)
- if caption_cinema or caption_lamp:options={**options,'sound':False,'enhance':False}
+ caption_lamp=options.get('captionStyle')=='lamp'
+ caption_cinema=not caption_lamp and (options.get('captionStyle')=='cinematic' or (caption_only and options.get('cinematicCaptions')) or (full_cinema and options.get('captionStyle') in (None,'ordinary')))
+ style='lamp' if caption_lamp else caption_cinema
+ if caption_only and (caption_cinema or caption_lamp):options={**options,'sound':False,'enhance':False}
  window=d.get('window',0)
  cinema_events=[];cinema_module=None
  if full_cinema:
@@ -446,18 +692,43 @@ def output(d,options,width,cached=None,trial=False,media_audio=None):
  if cover:sub_y=[placement.TEXT_Y if a<cover['b'] else y for (a,b,t),y in zip(subs,sub_y)]
  indices={i:x for x in events for i in range(x['a'],x['b'])}
  plain={i:(t,y) for (a,b,t),y in zip(subs,sub_y) for i in range(a,b)}
+ cached_masks,depth_unions,title_union=depth_forecasts(d,indices,cover,options,faces)
+ header=cover_layer(cover['title'],style,font_pair,options.get('coverCenter') or 349) if cover else None
+ title_visibility=1.;header_fallback=False;cover_shift=0;title_scale=1.;base_video='Clean.mp4'
+ Path('DepthClean.mp4').unlink(missing_ok=True)
+ if header is not None and title_union is not None:
+  placed,title_visibility,header_fallback,cover_shift,title_scale=cover_choice(header,title_union,reframing_allowed(d,cover,cinema_events))
+  if placed is not None:header=placed
+  else:
+   # No space for a fully readable masked cover: keep full title below
+   # the face, and put the speech lower. Report fallback explicitly.
+   box=header.getbbox()
+   if box:
+    crop=header.crop(box);gap=Image.new('RGBA',(W,H))
+    gap.alpha_composite(crop,(round(placement.TEXT_X-crop.width/2),max(placement.COVER_TOP,placement.TEXT_Y-crop.height-100)))
+    header=gap
+  if cover_shift:
+   info('Оставляю место над головой для читаемой обложки',75)
+   reframe_cover(width,cover_shift,cover['b']);base_video='DepthClean.mp4'
+   for n in range(cover['b']):
+    if n in cached_masks:
+     m=Image.frombytes('L',(W,H),zlib.decompress(cached_masks[n]));cached_masks[n]=zlib.compress(shifted_matte(m,cover_shift).tobytes(),1)
+   # Validation after translation sees the same translated face coordinates.
+   for n in range(cover['b']):
+    faces[n]=[[x,y+cover_shift*576/H,w,h] for x,y,w,h in faces[n]]
  with ExitStack() as stack:
-  dec=pipe(stack,['-i','Clean.mp4','-an','-vf','scale=720:1280','-pix_fmt','rgb24','-f','rawvideo','-'],True)
+  dec=pipe(stack,['-i',base_video,'-an','-vf','scale=720:1280','-pix_fmt','rgb24','-f','rawvideo','-'],True)
   raw=['-f','rawvideo','-s','720x1280','-pix_fmt','rgba','-r',F,'-i','-']
   h=width*16//9
-  enc=pipe(stack,raw+['-i','Clean.mp4','-i','Mix.wav','-filter_complex_threads','2','-filter_complex',f'[0:v]scale={width}:{h}:flags=lanczos,format=yuva420p[fg];[1:v][fg]overlay=shortest=1[out]','-map','[out]','-map','2:a','-c:v','libx264','-threads','5','-crf','17','-preset','veryfast','-c:a','aac','-b:a','192k','-movflags','+faststart','Reel.mp4'])
+  fps_tail='' if final_fps=='30' else f',fps=fps={final_fps}:round=near:eof_action=round'
+  graph=f'[0:v]scale={width}:{h}:flags=lanczos,format=yuva420p[fg];[1:v][fg]overlay=shortest=1{fps_tail}[out]'
+  enc=pipe(stack,raw+['-i',base_video,'-i','Mix.wav','-filter_complex_threads','2','-filter_complex',graph,'-map','[out]','-map','2:a',*video_encoder(width,final=True),'-c:a','aac','-b:a','192k','-movflags','+faststart','Reel.mp4'])
   mov_args=['-an','-c:v','prores_ks','-profile:v','4','-pix_fmt','yuva444p10le','-alpha_bits','16','-threads','4','-vendor','apl0']
-  mov=pipe(stack,raw+mov_args+['Accents.mov']) if events and width==1080 and not trial else None
-  cinema_mov=pipe(stack,raw+mov_args+['Cinema.mov']) if cinema_events and width==1080 and not trial else None
-  cover_mov=pipe(stack,raw+mov_args+['Cover.mov']) if cover and width==1080 and not trial else None
-  header=cover_layer(cover['title'],style,font_pair) if cover else None
-  header_bytes=header.tobytes() if header is not None else None
-  blank=bytes(W*H*4);last='';cache=blank;masker=None;prefetch={};mask_cache={}
+  mov=pipe(stack,raw+mov_args+['Accents.mov']) if events and width>=1080 and not trial else None
+  cinema_mov=pipe(stack,raw+mov_args+['Cinema.mov']) if cinema_events and width>=1080 and not trial else None
+  cover_mov=pipe(stack,raw+mov_args+['Cover.mov']) if cover and width>=1080 and not trial else None
+  blank=bytes(W*H*4);last='';cache=blank;masker=None
+  depth_frames=0;depth_overlap=0;accent_overlap=0
   def read_frame():
    buf=dec.stdout.read(W*H*3);check(len(buf)==W*H*3,'Ошибка чтения кадра.');return buf
   def mask_frame(im):
@@ -466,28 +737,31 @@ def output(d,options,width,cached=None,trial=False,media_audio=None):
     masker=sp.Popen([AS/'mask'],stdin=sp.PIPE,stdout=sp.PIPE)
     stack.callback(lambda:masker.terminate() if masker.poll() is None else None)
    return segment(masker,im)
+  render_start=max(start,76) if options.get('behind') and (cover or any(e.get('position')!='front' for e in events)) else start
   for n in range(d['total']):
-   if n%15==0:info('Рисую кинематографичные субтитры' if caption_cinema else ('Рисую cinematic-графику, титры и свожу звук' if full_cinema else 'Рисую титры и свожу звук'),start+int(n*(96-start)/d['total']))
-   # Every decoded frame is consumed exactly once, including sample boundaries.
-   buf=prefetch.pop(n) if n in prefetch else read_frame()
+   if n%15==0:info('Рисую кинематографичные субтитры' if caption_cinema else ('Рисую cinematic-графику, титры и свожу звук' if full_cinema else 'Рисую титры и свожу звук'),render_start+int(n*(96-render_start)/d['total']))
+   buf=read_frame()
    ev=indices.get(n)
    active_cinema=[e for e in cinema_events if e['a']<=n<e['b']]
-   im=Image.frombytes('RGB',(W,H),buf) if ev is not None or active_cinema else None
-   if ev is not None and n==ev['a'] and options['behind'] and ev['position']!='front':
-    # Match the previous caption lane calculation based on the entire event.
-    samples={n:buf}
-    for i in range(n+1,ev['b']):
-     if i not in prefetch:prefetch[i]=read_frame()
-     samples[i]=prefetch[i]
-    boxes=[]
-    for i,frame in samples.items():
-     if i not in mask_cache:mask_cache[i]=mask_frame(Image.frombytes('RGB',(W,H),frame))
-     boxes.append(mask_cache[i].getbbox())
-    if all(boxes):ev['safe']=min(boxes,key=lambda box:box[1])
-   mask=mask_cache.pop(n,None)
+   behind_event=bool(ev is not None and options['behind'] and ev['position']!='front')
+   behind_header=bool(cover and n<cover['b'] and options['behind'])
+   needs_mask=behind_event or behind_header or bool(active_cinema and cinema_module.active_behind(n,active_cinema))
+   im=Image.frombytes('RGB',(W,H),buf) if ev is not None or active_cinema or needs_mask else None
+   mask=Image.frombytes('L',(W,H),zlib.decompress(cached_masks.pop(n))) if n in cached_masks else (mask_frame(im) if needs_mask else None)
+   if behind_event or behind_header:
+    validate_matte(mask,faces,n)
+    depth_frames+=1
    cap=None
    if ev is not None:
-    cap=placement.protect(compose(im,ev,n,mask,font_pair),faces,n)
+    ev['depth']=behind_event
+    if behind_event and 'top' not in ev:
+     ev['safe']=mask.getbbox()
+    cap=compose(im,ev,n,mask,font_pair,forecast=depth_unions.get(ev['a']))
+    if not behind_event or ev.get('depth_fallback'):cap=placement.protect(cap,faces,n)
+    else:
+     # Compare to original unoccluded text on each frame. A true
+     # overlapping silhouette reduces the text alpha; no rectangular crop.
+     if ev.pop('_overlap',False):accent_overlap+=1
     data=cap.tobytes()
     if mov:mov.stdin.write(data)
    else:
@@ -512,21 +786,27 @@ def output(d,options,width,cached=None,trial=False,media_audio=None):
     data=cine.tobytes()
    elif cinema_mov:cinema_mov.stdin.write(blank)
    if cover and n<cover['b']:
-    if cover_mov:cover_mov.stdin.write(header_bytes)
-    merged=Image.frombytes('RGBA',(W,H),data);merged.alpha_composite(header);data=merged.tobytes()
+    visible_header=depth_overlay(header,mask) if behind_header and not header_fallback else header
+    if behind_header and not header_fallback and ImageChops.multiply(header.getchannel('A'),mask).getbbox():depth_overlap+=1
+    if cover_mov:cover_mov.stdin.write(visible_header.tobytes())
+    merged=Image.frombytes('RGBA',(W,H),data);merged.alpha_composite(visible_header);data=merged.tobytes()
    enc.stdin.write(data)
-  if masker:masker.stdin.close();masker.wait()
+  if masker:
+   masker.stdin.close();check(masker.wait()==0,'Не удалось завершить маскирование ведущего.')
   enc.stdin.close()
   if mov:mov.stdin.close();check(mov.wait()==0,'Не удалось сохранить слой акцентов.')
   if cover_mov:cover_mov.stdin.close();check(cover_mov.wait()==0,'Не удалось сохранить слой обложки.')
   if cinema_mov:cinema_mov.stdin.close();check(cinema_mov.wait()==0,'Не удалось сохранить слой cinematic-графики.')
   check(enc.wait()==0 and dec.wait()==0,'Не удалось сохранить видео.')
- if cover and width==1080 and not trial:
+ if cover and width>=1080 and not trial:
   v=probe('Cover.mov')['streams'][0]
   check(int(v['nb_frames'])==cover['b'] and v['pix_fmt'].startswith('yuva'),'Ошибка проверки обложки.')
   run('ffmpeg','-y','-v','error','-ss',sec(min(15,cover['b']-1)),'-i','Reel.mp4','-frames:v','1','-q:v','2','Cover.jpg')
  info('Проверяю файлы',98)
  for path in ['Reel.mp4']+(['Accents.mov'] if mov else [])+(['Cinema.mov'] if cinema_mov else []):
   s=probe(path)['streams'][0]
-  check(int(s['nb_frames'])==d['total'] and (path.endswith('mp4') or s['pix_fmt'].startswith('yuva')),'Ошибка проверки длительности или прозрачности.')
- save('layers.json',dict(events=events,subs=subs,sub_y=sub_y,gain=gain,enhance=options.get('enhance',False),sound=bool(np.any(fx)) if trial else options['sound'],behind=sum(e.get('behind',False) for e in events),rows=d['rows'],cover=cover,sub_x=placement.TEXT_X,safe_area=[placement.SAFE_LEFT,placement.SAFE_TOP,placement.SAFE_RIGHT,placement.SAFE_BOTTOM],cinematic=bool(style),captionStyle='lamp' if caption_lamp else ('cinematic' if style else 'ordinary'),colorGrade=options.get('colorGrade') or 'none',captionFont=font_pair[0],accentFont=font_pair[1],cinema=cinema_info,cinema_sound=has_cinema_sound,metric_proposals=metric_proposals(d['rows']) if style else []))
+  if path=='Reel.mp4':verify_format(s,d['total'],width,final_fps)
+  else:check(int(s['nb_frames'])==d['total'] and s['pix_fmt'].startswith('yuva'),'Ошибка проверки длительности или прозрачности.')
+ for e in events:
+  e.pop('lamp_layer',None);e.pop('front_layout',None);e.pop('hero_layout',None)
+ save('layers.json',dict(events=events,subs=subs,sub_y=sub_y,gain=gain,enhance=options.get('enhance',False),sound=bool(np.any(fx)) if trial else options['sound'],behind=sum(e.get('behind',False) for e in events),finalFPS=final_fps,exportWidth=width,depth_frames=depth_frames,depth_cover_overlap_frames=depth_overlap,depth_accent_overlap_frames=accent_overlap,depth_cover_visibility=round(title_visibility,3),depth_cover_scale=round(title_scale,3),depth_cover_shift=cover_shift,depth_cover_fallback=header_fallback,depth_fallbacks=sum(bool(e.get('depth_fallback')) for e in events),rows=d['rows'],cover=cover,sub_x=placement.TEXT_X,safe_area=[placement.SAFE_LEFT,placement.SAFE_TOP,placement.SAFE_RIGHT,placement.SAFE_BOTTOM],cinematic=bool(style),captionStyle='lamp' if caption_lamp else ('cinematic' if style else 'ordinary'),colorGrade=options.get('colorGrade') or 'none',captionFont=font_pair[0],accentFont=font_pair[1],cinema=cinema_info,cinema_sound=has_cinema_sound,metric_proposals=metric_proposals(d['rows']) if style else []))

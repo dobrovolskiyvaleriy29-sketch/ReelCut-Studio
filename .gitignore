@@ -24,3 +24,10 @@ __pycache__/
 *.onnx
 *.safetensors
 *.log
+
+*.gguf
+*.osm
+node_modules/
+.venv/
+venv/
+*.bak

@@ -19,3 +19,12 @@ This source-only package does not redistribute dependency wheels, models, dylibs
 Helvetica Neue and optional other native typefaces are loaded from the user's macOS installation. No proprietary font file is packaged; do not copy Apple's fonts or optional user-installed script fonts into the repository. CapCut and HappyWan are names of independent products, not endorsements or affiliations; legacy CapCut sample-format templates are withheld pending provenance review.
 
 Pinned wheel checksums come from publishers' release-file records on PyPI. The Vosk model file manifest and optional Whisper weight checksum additionally match the existing tested local model bytes. The Vosk and RNNoise native-library hashes and Silero ONNX weight hash from the verified public wheels match the tested desktop baseline exactly. Bootstrap checks these hashes before loading. The complete public build still requires a clean-host release test.
+
+## Optional extensions in 0.11.12
+
+- [HyperFrames](https://github.com/heygen-com/hyperframes), 0.10.86, Apache-2.0 per the installed upstream package metadata. The separate npm lock is for local installation only; the application does not distribute the runtime, Chromium/Chrome or GSAP vendor files. See upstream [GSAP terms](https://gsap.com/standard-license/) and Chrome terms before distributing any binary.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) and [Qwen2.5-1.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) (upstream model terms): optional local model/runtime. Do not redistribute model weights in this source package.
+- [Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk) and transitive dependencies: optional separate local environment; retain upstream notices.
+- [Openverse](https://openverse.org/) and [Pexels](https://www.pexels.com/api/): external search services, each returned item has its own license, attribution and use conditions; no API key or search results are bundled.
+- OpenStreetMap data: ODbL, [copyright and attribution](https://www.openstreetmap.org/copyright). The application imports a user-selected local .osm file; no map dataset is redistributed.
+- Inter and optional script fonts are loaded from the user's system if installed; no font files are included.

@@ -171,9 +171,10 @@ def plan(d,opt,job):
 
 def render_clean(d,width):
  from render import pipe
+ from export_format import video_encoder
  h=width*16//9;motion=d['motion'];window=d.get('window',0)
  with ExitStack() as stack:
-  enc=pipe(stack,['-f','rawvideo','-pix_fmt','yuv420p','-s',f'{width}x{h}','-r',F,'-i','-','-i','Voice.wav','-c:v','libx264','-threads','5','-preset','veryfast','-crf','16','-colorspace','bt709','-color_trc','bt709','-color_primaries','bt709','-c:a','aac','-b:a','192k','-movflags','+faststart','Clean.mp4'])
+  enc=pipe(stack,['-f','rawvideo','-pix_fmt','yuv420p','-s',f'{width}x{h}','-r',F,'-i','-','-i','Voice.wav',*video_encoder(width),'-colorspace','bt709','-color_trc','bt709','-color_primaries','bt709','-c:a','aac','-b:a','192k','-movflags','+faststart','Clean.mp4'])
   for c in d['clips']:
    base=window+c['at']
    for shot in motion['shots']:

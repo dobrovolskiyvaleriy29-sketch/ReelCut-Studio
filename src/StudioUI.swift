@@ -119,7 +119,7 @@ struct StudioWelcome: View {
      VStack(spacing:14) {
       Image(systemName:"film.stack").font(.system(size:42,weight:.ultraLight)).foregroundStyle(gold)
       Text("Перетащите видео сюда").font(.title2.weight(.semibold))
-      Text("MP4, MOV и другие видеофайлы · до 5 минут").font(.callout).foregroundStyle(.secondary)
+      Text("MP4, MOV и другие видеофайлы · до 5 минут, со сценарием до 10").font(.callout).foregroundStyle(.secondary)
       Button {m.choose(0)} label:{Label("Выбрать видео",systemImage:"plus").padding(.horizontal,10)}
        .buttonStyle(.borderedProminent).controlSize(.large)
       Text("или откройте готовую сборку").font(.caption).foregroundStyle(.secondary)

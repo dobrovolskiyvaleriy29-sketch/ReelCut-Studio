@@ -37,6 +37,9 @@ struct MediaTrackEditor:View {
     var busy:Bool
     var onChange:()->Void
     var onSeek:(Int)->Void
+    var handContext:HandTrackingContext?=nil
+    var onTrackStart:()->Void={}
+    @State private var trackingItem:MediaTrackItem?
     @State private var selection:String?
     @State private var zoom=22.0
     @State private var status=""
@@ -80,7 +83,12 @@ struct MediaTrackEditor:View {
         var next=document
         guard action(&next),next.valid(),next != document else{return}
         if !continuous {record()}
+        let dropped=document.items.contains {before in
+            guard before.handTrack != nil,let after=next.items.first(where:{$0.id==before.id}),after.handTrack==nil else{return false}
+            return before.start != after.start || before.count != after.count || before.sourceStart != after.sourceStart
+        }
         write(next,notify:!continuous)
+        if dropped {status="Интервал изменён: привязка сброшена. Доступна отмена."}
     }
     private func adjust(_ operation:(inout MediaTrackItem)->Void) {
         guard var item=selected else{return}
@@ -358,6 +366,32 @@ struct MediaTrackEditor:View {
             }
         }
     }
+    private func handControls(_ item:MediaTrackItem)->some View {
+        let reason=handContext?.reason(for:item) ?? (handContext==nil ? "Основная лента недоступна.":nil)
+        let stale=item.handTrack != nil && (handContext?.allowed != true || handContext?.baseKey != item.handTrack?.baseKey)
+        return VStack(alignment:.leading,spacing:4) {
+            HStack {
+                Button(item.handTrack == nil ? "Привязать к руке":"Пересчитать привязку") {
+                    guard reason==nil,!disabled else{return}
+                    onTrackStart();trackingItem=item
+                }.controlSize(.small).disabled(disabled || reason != nil)
+                if item.handTrack != nil {
+                    Button("Сбросить"){adjust{$0.handTrack=nil};status="Привязка сброшена. Доступна отмена."}
+                        .controlSize(.small).disabled(disabled)
+                }
+            }
+            if stale {
+                Label("Лента изменилась. Сбросьте или пересчитайте привязку.",systemImage:"exclamationmark.triangle")
+                    .font(.caption2).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+            } else if let track=item.handTrack {
+                Label("Рука · \(seconds(track.visibleCount)) / \(seconds(item.count))",systemImage:"hand.raised.fill")
+                    .font(.caption2).foregroundStyle(gold)
+                if track.visibleCount<item.count {Text("После потери руки слой скрыт.").font(.caption2).foregroundStyle(.secondary)}
+                Text("X/Y — смещение относительно ладони.").font(.caption2).foregroundStyle(.secondary)
+            }
+            if let reason {Text(reason).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+        }
+    }
     private func inspector(_ item:MediaTrackItem)->some View {
         VStack(alignment:.leading,spacing:7) {
             HStack(spacing:6) {
@@ -381,6 +415,7 @@ struct MediaTrackEditor:View {
                     Text("Настройте положение ползунками").font(.system(size:9)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
+            if item.isVisual {handControls(item)}
             Divider()
             timing("Начало",value:item.start,range:0...max(0,MediaTracksDocument.maximumFrames-item.count),set:updateStart)
             timing("Длительность",value:item.count,range:1...max(1,min(MediaTracksDocument.maximumFrames-item.start,item.kind == .image ? MediaTracksDocument.maximumFrames:item.sourceCount-item.sourceStart)),set:updateCount)
@@ -438,9 +473,25 @@ struct MediaTrackEditor:View {
         .background(Color(red:0.085,green:0.09,blue:0.10))
         .onAppear {expected=document;if selection==nil {selection=document.items.first?.id}}
         .onChange(of:document) {_,value in
-            if expected != value {undo=[];expected=value}
+            if expected != value {undo=[];expected=value;trackingItem=nil}
             if !value.items.contains(where:{$0.id==selection}) {selection=value.items.first?.id}
         }
-        .onDisappear {importTask?.cancel();importTask=nil;importing=false}
+        .onChange(of:handContext){_,_ in trackingItem=nil}
+        .sheet(item:$trackingItem){item in
+            if let context=handContext {
+                HandTrackingPanel(item:item,context:context,onConfirm:{track in
+                    guard let current=document.items.first(where:{$0.id==item.id}),current==item,
+                          handContext?.baseKey==track.baseKey,handContext?.allowed==true,
+                          let first=track.points.first else{trackingItem=nil;status="Проект изменился. Повторите трекинг.";return}
+                    var next=current
+                    next.handTrack=track
+                    next.x=first.x;next.y=max(0,min(1,first.y-0.10))
+                    mutate{$0.update(next)}
+                    status="Привязка сохранена. Посмотрите движение в мониторе."
+                    onSeek(item.start);trackingItem=nil
+                },onClose:{trackingItem=nil})
+            }
+        }
+        .onDisappear {importTask?.cancel();importTask=nil;importing=false;trackingItem=nil}
     }
 }

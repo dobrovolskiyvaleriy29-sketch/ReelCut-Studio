@@ -29,8 +29,8 @@ def sec(t):return round(t/F,6)
 def frames(us):return round(us*F/1000000)
 def ts(n):return round(n*1000000/F)
 def probe(path):
- return json.loads(run('ffprobe','-v','error','-show_entries','stream=width,height,codec_type,nb_frames,codec_name,pix_fmt,duration:stream_side_data=rotation:format=duration','-of','json',path))
-def sources(paths):
+ return json.loads(run('ffprobe','-v','error','-show_entries','stream=width,height,codec_type,nb_frames,codec_name,pix_fmt,duration,r_frame_rate,avg_frame_rate:stream_side_data=rotation:format=duration','-of','json',path))
+def sources(paths,max_seconds=300):
  project=None;clips=[]
  if len(paths)==1 and (Path(paths[0]).is_dir() or paths[0].endswith('draft_info.json')):
   p=Path(paths[0]);p=p if p.is_dir() else p.parent
@@ -62,7 +62,7 @@ def sources(paths):
   c.setdefault('n',round(float(vs[0].get('duration') or q['format']['duration'])*F))
   check(c['n']>=1 and c['z']<=5,'Проверьте масштаб и длину клипа.')
   if project and abs(vs[0]['width']/vs[0]['height']-9/16)>.01 and not vs[0].get('side_data_list'):project['simple']=False
- check(0<sum(c['n'] for c in clips)<=F*300,'Для этой версии выберите ролик до пяти минут.')
+ check(0<sum(c['n'] for c in clips)<=F*max_seconds,'Исходники: до десяти минут со сценарием, иначе до пяти минут.')
  return clips,project
 def recognize(x):
  import ctypes as ct
@@ -111,7 +111,7 @@ def plan_rows(words,keep,boundaries):
   if r['end']-r['start']<len(r['times'])*5:r['uncertain']=True
  return rows
 def analyze(config):
- clips,project=sources(config['paths']);data=[]
+ clips,project=sources(config['paths'],600 if config.get('scriptText') and not config.get('captionsOnly') else 300);data=[]
  for i,c in enumerate(clips):
   info('Читаю звук',int(7*i/len(clips)))
   buf=run('ffmpeg','-v','error','-ss',c['start'],'-i',c['path'],'-t',sec(c['n']),'-vn','-ar',R,'-ac',2,'-f','f32le','-')
@@ -121,7 +121,7 @@ def analyze(config):
  wav('Original.wav',x)
  orig_words=recognize(x)
  info('Сверяю текст и тайминг',67)
- words=align(orig_words,preserve=config.get('captionsOnly',False) or config.get('reviewPauses',False))
+ words=align(orig_words,preserve=config.get('captionsOnly',False) or config.get('reviewPauses',False) or bool(config.get('scriptText')),script_reference=bool(config.get('scriptText')))
  if words and lexical(words[-1]['word'])=='следует' and len(words)>1 and lexical(words[-2]['word'])=='продолжение' and all(w.get('conf')==.55 for w in words[-2:]) and words[-1]['end']-words[-2]['start']<.65:
   words=words[:-2]
  save('words.json',words)
@@ -143,13 +143,20 @@ def analyze(config):
   return
  from audioedit import speech_plan
  info('Ищу паузы между репликами',69)
- keep=speech_plan(x,words,config['pause'],clips)
+ script=config.get('scriptText') or ''
+ # Preserve original timed words in addition to refined transcription; a
+ # script cannot justify cutting speech that the recognizer missed/reworded.
+ keep=speech_plan(x,words+orig_words if script else words,config['pause'],clips)
+ if script:
+  from script_takes import preserve_sentence_pauses
+  keep=preserve_sentence_pauses(keep,words,script)
  if config.get('reviewPauses') and config['pause']>0:
   from pauses import stage
   if stage(keep,config,clips,words,project):return
  assemble(config,clips,project,x,words,keep)
 
 def assemble(config,clips,project,x,words,keep):
+ check(int(keep.sum())<=F*300,'После удаления пауз осталось больше пяти минут. Разделите запись на части или сократите паузы.')
  info('Выравниваю громкость' if config['level'] else 'Собираю звук',70)
  edits=[];sounds=[];at=out=0
  for c in clips:
@@ -168,7 +175,12 @@ def assemble(config,clips,project,x,words,keep):
   at+=c['n']
  wav('Voice.wav',np.concatenate(sounds))
  from takes import groups
- candidates=groups(edits,words)
+ script=config.get('scriptText') or ''
+ if script:
+  from script_takes import script_groups
+  info('Сверяю дубли со сценарием',85)
+  candidates=script_groups(edits,words,script)
+ else:candidates=groups(edits,words)
  bounds={c['at'] for c in edits}|{t['start'] for g in candidates for t in g}
  rows=plan_rows(words,keep,sorted(bounds))
  for r in rows:
@@ -176,7 +188,7 @@ def assemble(config,clips,project,x,words,keep):
  save('plan.json',dict(project=project,clips=edits,groups=candidates,total=out,removed=len(keep)-out,rows=rows,config=config))
  info('Разметка готова',100)
 def lexical(s):return re.sub(r'[^а-яa-z0-9]','',s.lower().replace('ё','е'))
-def align(words,preserve=False):
+def align(words,preserve=False,script_reference=False):
  from difflib import SequenceMatcher
  run('ffmpeg','-y','-v','error','-i','Original.wav','-ar','16000','-ac','1','speech.wav')
  if not shutil.which('whisper-cli'):return words
@@ -199,6 +211,11 @@ def align(words,preserve=False):
   elif op=='delete':
    # A second transcription may collapse repeated phrases into one.
    if preserve:res.extend(dict(w) for w in words[a:b])
+   continue
+  elif script_reference and op=='replace' and b>a and v-u>max(5,(b-a)*2) and words[b-1]['end']-words[a]['start']<.12*(v-u):
+   # A compressed hallucinated segment must not overwrite timed speech.
+   res.extend(dict(w) for w in words[a:b])
+  elif script_reference and op=='insert' and (v-u)>3 and (words[b]['start'] if b<len(words) else words[b-1]['end']+.1)-(words[b-1]['end'] if b else 0)<.12*(v-u):
    continue
   elif preserve and op=='replace' and b-a==v-u:
    for w,t in zip(words[a:b],tokens[u:v]):res.append({**w,'word':t})

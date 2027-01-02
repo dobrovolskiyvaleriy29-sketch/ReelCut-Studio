@@ -56,6 +56,8 @@ def build(job,stage,folder,project_id):
  ai=load(ex/'AI-ranges.json') if (ex/'AI-ranges.json').exists() else []
  # Split the underlying editable footage only where accepted generated footage replaces it.
  boundaries={n for pair in ai for n in pair}
+ reframed_end=(layers.get('cover') or {}).get('b',0) if layers.get('depth_cover_shift') and (ex/'DepthClean.mp4').exists() else 0
+ if reframed_end:boundaries.add(reframed_end)
  shots=load(ex/'Dynamic.json')['shots'] if (ex/'Dynamic.json').exists() else [dict(a=c['at'],b=c['at']+c['n'],view=[1.,0.,0.]) for c in d['clips']]
  for c in d['clips']:
   path=Path(c['path'])
@@ -72,8 +74,9 @@ def build(job,stage,folder,project_id):
    if a>=b:continue
    split=[a]+sorted(x for x in boundaries if a<x<b)+[b]
    for l,r in zip(split,split[1:]):
-    replaced=layers.get('colorGrade') not in (None,'none') or any(x<=l<r<=y for x,y in ai)
-    use=register(ex/'Clean.mp4','Clean.mp4',1080,1920) if replaced else source
+    reframed=bool(reframed_end and r<=reframed_end)
+    replaced=reframed or layers.get('colorGrade') not in (None,'none') or any(x<=l<r<=y for x,y in ai)
+    use=register(ex/'DepthClean.mp4','DepthClean.mp4',1080,1920) if reframed else register(ex/'Clean.mp4','Clean.mp4',1080,1920) if replaced else source
     offset=round(1e6*(c['start']+(l-c['at'])/F)) if valid and not replaced else ts(l)
     s,m=add(main,1,l,r,use,offset)
     if valid and not replaced:
@@ -144,7 +147,7 @@ def build(job,stage,folder,project_id):
 def publish(job,root=LIBRARY):
  ex=job/'Export'
  check(root.is_dir() and (root/'root_meta_info.json').is_file(),'Откройте CapCut один раз и повторите перенос.')
- check((ex/'revision.json').is_file() and load(ex/'revision.json')==10 and load(ex/'saved-options.json')==load(job/'options.json') and load(ex/'saved-cues.json')==load(job/'captions.json'),'Повторите экспорт с текущими настройками.')
+ check((ex/'revision.json').is_file() and load(ex/'revision.json')==13 and load(ex/'saved-options.json')==load(job/'options.json') and load(ex/'saved-cues.json')==load(job/'captions.json'),'Повторите экспорт с текущими настройками.')
  from media_tracks import read_document,signature
  current_tracks=read_document(job/'media-tracks.json')
  check(not current_tracks.get('items') and (ex/'saved-media-tracks.json').is_file()

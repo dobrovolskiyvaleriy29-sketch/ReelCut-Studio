@@ -14,7 +14,10 @@ def main():
   img=cover_layer('68 М² ДЛЯ ЛЮБОВНИЦЫ',cinematic)
   a=np.array(img);opaque=a[:,:,3]>240
   if cinematic:assert np.count_nonzero(opaque & (a[:,:,0]==171) & (a[:,:,1]==25))>200
-  else:assert np.count_nonzero(opaque & (a[:,:,0]==255) & (a[:,:,1]==208))>200
+  else:
+   amber=opaque & (a[:,:,0]>=240) & (a[:,:,1]>135) & (a[:,:,1]<235) & (a[:,:,2]<100)
+   assert np.count_nonzero(amber)>200 and len(np.unique(a[:,:,1][amber]))>25
+   assert np.count_nonzero(opaque & (a[:,:,0]==255) & (a[:,:,1]==254))>200
   img.save(ROOT/'build'/('cinematic.png' if cinematic else 'ordinary.png'))
 
  assert cover_spec({'coverTitle':'Заголовок'},400)['b']==120
@@ -36,7 +39,7 @@ def main():
   opt=dict(behind=False,sound=False,strength=.85,enhance=False,dynamic=False,cinematic=False,cinematicCaptions=True,coverTitle='Искали двушку. Купили трёшку.',coverSeconds=4)
   save(job/'options.json',opt);go(job,'export');ex=job/'Export';layers=load(ex/'layers.json')
   assert layers['cover']['style']=='cinematic' and layers['cover']['b']==120 and layers['events'][0]['a']==120,layers
-  assert all(y==750 for (a,b,t),y in zip(layers['subs'],layers['sub_y']) if a<120)
+  assert all(y==720 for (a,b,t),y in zip(layers['subs'],layers['sub_y']) if a<120)
   assert all(b<=120 or a>=120 for a,b,t in layers['subs'])
   assert int(probe(ex/'Cover.mov')['streams'][0]['nb_frames'])==120
   assert int(probe(ex/'Reel.mp4')['streams'][0]['nb_frames'])==total
